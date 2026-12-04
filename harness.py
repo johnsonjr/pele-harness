@@ -212,6 +212,37 @@ def _absolute(path: str, workdir: str) -> str:
   return path + "/" if folder and path != "/" else path
 
 
+def _cancelled() -> type[BaseException]:
+  """taskbridge.Cancelled, imported lazily (the harness itself stays transport-free)."""
+  import taskbridge  # pylint: disable=import-outside-toplevel
+  return taskbridge.Cancelled
+
+
+def path_problem(raw: str, workdir: str) -> str:
+  """Returns why a declared deliverable path is unusable, or "" when it is fine.
+
+  Absolute paths are allowed (a task may name any container path) but must be
+  clean; relative paths must stay inside the workdir.
+  """
+  path = raw.strip().strip("`'\"")
+  if not path or path in ("/", "."):
+    return "the path is empty or the root"
+  if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+    return "the path holds a NUL or control character"
+  try:
+    path.encode("utf-8")
+  except UnicodeEncodeError:
+    return "the path is not valid text (unpaired surrogate)"
+  if ".." in path.split("/"):
+    return "the path holds a '..' segment"
+  if not path.startswith("/"):
+    full = posixpath.normpath(posixpath.join(workdir, path))
+    root = posixpath.normpath(workdir)
+    if full != root and not full.startswith(root.rstrip("/") + "/"):
+      return "the relative path leaves the workdir"
+  return ""
+
+
 def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Deliverable]:
   """Finds output paths in the task text by wording, never by task identity.
 
@@ -534,30 +565,63 @@ def check_sum(a):
   return out
 
 
-# exact or standard conversion factors to SI base units
+# Exact or standard conversion factors to SI base units. Unit names are CASE-SENSITIVE
+# (mW is a milliwatt, MW a megawatt); only the aliases below are accepted in another case.
 UNITS = {
     "m": ("length", 1.0), "mm": ("length", 1e-3), "cm": ("length", 1e-2),
     "km": ("length", 1e3), "in": ("length", 0.0254), "ft": ("length", 0.3048),
-    "pa": ("pressure", 1.0), "kpa": ("pressure", 1e3), "mpa": ("pressure", 1e6),
+    "Pa": ("pressure", 1.0), "kPa": ("pressure", 1e3), "MPa": ("pressure", 1e6),
     "bar": ("pressure", 1e5), "psi": ("pressure", 6894.757293168361),
-    "w": ("power", 1.0), "kw": ("power", 1e3), "mw": ("power", 1e6),
+    "W": ("power", 1.0), "mW": ("power", 1e-3), "kW": ("power", 1e3), "MW": ("power", 1e6),
     "hp": ("power", 745.6998715822702),
-    "n": ("force", 1.0), "kn": ("force", 1e3), "lbf": ("force", 4.4482216152605),
+    "N": ("force", 1.0), "kN": ("force", 1e3), "lbf": ("force", 4.4482216152605),
     "kg": ("mass", 1.0), "lb": ("mass", 0.45359237), "t": ("mass", 1e3),
-    "m3": ("volume", 1.0), "l": ("volume", 1e-3), "gal_us": ("volume", 0.003785411784),
+    "m3": ("volume", 1.0), "L": ("volume", 1e-3), "gal_us": ("volume", 0.003785411784),
+    "V": ("voltage", 1.0), "mV": ("voltage", 1e-3), "kV": ("voltage", 1e3),
+    "A": ("current", 1.0), "mA": ("current", 1e-3), "kA": ("current", 1e3),
+    "ohm": ("resistance", 1.0), "mohm": ("resistance", 1e-3), "kohm": ("resistance", 1e3),
+    "Mohm": ("resistance", 1e6),
+    "\u03a9": ("resistance", 1.0), "m\u03a9": ("resistance", 1e-3),
+    "k\u03a9": ("resistance", 1e3), "M\u03a9": ("resistance", 1e6),
 }
+# Explicit aliases for other spellings. Only spellings with one possible reading appear here.
+UNIT_ALIASES = {
+    "pa": "Pa", "kpa": "kPa", "w": "W", "kw": "kW", "n": "N", "kn": "kN", "l": "L",
+    "v": "V", "kv": "kV", "a": "A", "ka": "kA", "ohms": "ohm",
+}
+# Spellings that differ only in case and mean different things: refuse instead of guessing.
+AMBIGUOUS_UNITS = {"mw": ("mW", "MW"), "mpa": ("mPa is not supported", "MPa"),
+                   "mv": ("mV", "MV (not supported)"), "ma": ("mA", "MA (not supported)")}
+TEMPERATURES = {"c": "c", "C": "c", "f": "f", "F": "f", "k": "k", "K": "k"}
+
+
+def _resolve_unit(raw: Any) -> str:
+  """Returns the canonical unit name or raises ValueError with a clear message."""
+  if not isinstance(raw, str):
+    raise ValueError(f"unit must be a string, not {type(raw).__name__}")
+  name = raw.strip()
+  if name in UNITS or name in TEMPERATURES:
+    return name
+  if name in UNIT_ALIASES:
+    return UNIT_ALIASES[name]
+  if name in AMBIGUOUS_UNITS:
+    raise ValueError(f"ambiguous unit {name!r} (units are case-sensitive; did you mean"
+                     f" {' or '.join(AMBIGUOUS_UNITS[name])}?)")
+  raise ValueError(f"unknown unit {name!r} (units are case-sensitive); known: "
+                   f"{sorted(UNITS) + sorted(set(TEMPERATURES.values()))}")
 
 
 def check_unit_convert(a):
   value = _num(a, "value")
-  src, dst = str(a.get("from", "")).lower(), str(a.get("to", "")).lower()
-  temps = {"c", "f", "k"}
-  if src in temps and dst in temps:
+  src, dst = _resolve_unit(a.get("from", "")), _resolve_unit(a.get("to", ""))
+  if src in TEMPERATURES and dst in TEMPERATURES:
+    src, dst = TEMPERATURES[src], TEMPERATURES[dst]
     kelvin = {"c": value + 273.15, "f": (value - 32) * 5 / 9 + 273.15, "k": value}[src]
     out = {"c": kelvin - 273.15, "f": (kelvin - 273.15) * 9 / 5 + 32, "k": kelvin}[dst]
     return {"value": out, "unit": dst}
-  if src not in UNITS or dst not in UNITS:
-    raise ValueError(f"unknown unit; known: {sorted(UNITS) + sorted(temps)}")
+  if src in TEMPERATURES or dst in TEMPERATURES:
+    other = UNITS[dst if src in TEMPERATURES else src][0]
+    raise ValueError(f"cannot convert temperature to {other}")
   if UNITS[src][0] != UNITS[dst][0]:
     raise ValueError(f"cannot convert {UNITS[src][0]} to {UNITS[dst][0]}")
   return {"value": value * UNITS[src][1] / UNITS[dst][1], "unit": dst}
@@ -577,11 +641,15 @@ CHECKERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 
 def run_checker(name: str, args: dict[str, Any]) -> str:
   """Runs one checker and returns its JSON result or an error string."""
-  fn = CHECKERS.get(name)
+  fn = CHECKERS.get(name) if isinstance(name, str) else None
   if fn is None:
     return f"error: no checker {name!r}; available: {sorted(CHECKERS)}"
+  if args is None:
+    args = {}
+  if not isinstance(args, dict):
+    return f"error: args must be an object, not {type(args).__name__}"
   try:
-    return json.dumps(fn(args or {}))
+    return json.dumps(fn(args))
   except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
     return f"error: {type(exc).__name__}: {exc}"
 
@@ -655,7 +723,7 @@ class CompletionGate:
     self.tool_outputs.append(text[-20000:])
     del self.tool_outputs[:-50]
 
-  async def observe(self, d: Deliverable) -> Observation:
+  async def _observe(self, d: Deliverable) -> Observation:
     if d.kind == "action":
       if not d.evidence:
         return Observation("", False, f"action {d.action!r} has no recorded evidence")
@@ -676,6 +744,15 @@ class CompletionGate:
       return Observation(d.path, False, f"cannot reopen: {str(result.get('error'))[:200]}")
     data = base64.b64decode(result.get("content_b64") or "")
     return inspect_bytes(d, data, result.get("size"), bool(result.get("truncated")))
+
+  async def observe(self, d: Deliverable) -> Observation:
+    """Reopens one deliverable; a per-deliverable error becomes a failed observation."""
+    try:
+      return await self._observe(d)
+    except _cancelled():
+      raise  # a cancelled session must stop the run, not fail one deliverable
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      return Observation(d.path, False, f"cannot reopen: {type(exc).__name__}: {str(exc)[:200]}")
 
   async def check(self) -> GateReport:
     observations = [await self.observe(d) for d in self.deliverables]
@@ -793,8 +870,11 @@ class Harness:
         out.append(Deliverable("", "action", action=str(item["action"]),
                                evidence=str(item.get("evidence") or ""), source="declared"))
         continue
-      if not item.get("path"):
-        return "error: a file or folder needs its path"
+      if not item.get("path") or not isinstance(item.get("path"), str):
+        return "error: a file or folder needs its path (a string)"
+      problem = path_problem(item["path"], self.session.workdir)
+      if problem:
+        return f"error: bad path {item['path']!r}: {problem}"
       out.append(Deliverable(
           _absolute(str(item["path"]), self.session.workdir), kind,
           sheet=str(item.get("sheet") or ""),
@@ -950,6 +1030,15 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       return agent_core.visible(reply.text)
 
     async def run_tool(self, name, args):
+      try:
+        return await self._run_tool(name, args)
+      except _cancelled():
+        raise  # the evaluator cancelled or closed the socket: the run must stop
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        # one tool error must never end the run; the model sees it and goes on
+        return f"error: {type(exc).__name__}: {str(exc)[:300]}"
+
+    async def _run_tool(self, name, args):
       handled = await self.harness.handle_tool(name, args)
       if handled is not None:
         await self.session.log(f"{name} {json.dumps(args)[:200]}")

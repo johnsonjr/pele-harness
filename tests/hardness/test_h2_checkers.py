@@ -199,20 +199,37 @@ def test_dict_args_never_raise(name, args):
 
 # ------------------------------------------------------ findings (strict xfail)
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, raises=AttributeError,
-                   reason="F-13: run_checker('sum', <list>) raises AttributeError instead of returning error:")
-def test_sum_with_list_args_returns_error():
-  assert harness.run_checker("sum", [1, 2]).startswith("error")
+# ------------------------------------------------ fixed findings (were strict xfail)
+
+@pytest.mark.parametrize("bad", [[1, 2], "text", 3, 1.5, True, [], ()])
+@pytest.mark.parametrize("name", sorted(harness.CHECKERS))
+def test_non_dict_args_return_error(name, bad):  # F-13
+  assert harness.run_checker(name, bad).startswith("error: args must be an object")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, raises=AttributeError,
-                   reason="F-13: pele_check with list args crashes PeleAgent.run_tool (uncaught -> task error)")
-def test_pele_check_bad_args_does_not_crash_agent(tmp_path):
+def test_none_args_is_empty_object():  # F-13
+  assert harness.run_checker("sum", None) == harness.run_checker("sum", {})
+
+
+def test_unhashable_checker_name_is_error():  # F-13
+  assert harness.run_checker(["sum"], {}).startswith("error: no checker")
+
+
+@pytest.mark.parametrize("args", [[1, 2], "x", None, 7])
+def test_pele_check_bad_args_does_not_crash_agent(tmp_path, args):  # F-13
   agent = harness.build_agent(FsSession(tmp_path, "x"), harness.budget_level("L0"))
-  out = asyncio.run(agent.run_tool("pele_check", {"name": "sum", "args": [1, 2]}))
-  assert out.startswith("error")
+  out = asyncio.run(agent.run_tool("pele_check", {"name": "sum", "args": args}))
+  assert out.startswith("error") or out.startswith("{")
+
+
+def test_run_tool_survives_any_tool_exception(tmp_path):  # F-13
+  agent = harness.build_agent(FsSession(tmp_path, "x"), harness.budget_level("L0"))
+
+  async def boom(name, args):
+    raise AttributeError("boom")
+  agent.harness.handle_tool = boom
+  out = asyncio.run(agent.run_tool("pele_check", {"name": "sum", "args": {}}))
+  assert out.startswith("error: AttributeError")
 
 
 @pytest.mark.finding
@@ -235,11 +252,38 @@ def test_compare_nan_tolerance_is_error():
   assert harness.run_checker("compare", {"value": 1, "limit": 2, "tolerance": "nan"}).startswith("error")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-15: units are case-folded, so mW (milliwatt) is read as MW (megawatt)")
-def test_milliwatt_not_megawatt():
-  r = run("unit_convert", value=1, **{"from": "mW", "to": "W"})
-  assert r.startswith("error") if isinstance(r, str) else math.isclose(r["value"], 1e-3)
+def test_milliwatt_not_megawatt():  # F-15
+  assert math.isclose(run("unit_convert", value=1, **{"from": "mW", "to": "W"})["value"], 1e-3)
+  assert math.isclose(run("unit_convert", value=1, **{"from": "MW", "to": "W"})["value"], 1e6)
+  assert math.isclose(run("unit_convert", value=1, **{"from": "MW", "to": "mW"})["value"], 1e9)
+
+
+@pytest.mark.parametrize("src,dst,expected", [
+    ("mW", "W", 1e-3), ("MW", "kW", 1e3), ("kW", "W", 1e3), ("W", "mW", 1e3),
+    ("mV", "V", 1e-3), ("kV", "V", 1e3), ("mA", "A", 1e-3), ("kA", "A", 1e3),
+    ("Mohm", "ohm", 1e6), ("mohm", "ohm", 1e-3), ("M\u03a9", "\u03a9", 1e6),
+    ("m\u03a9", "\u03a9", 1e-3), ("MPa", "kPa", 1e3), ("kPa", "Pa", 1e3), ("L", "m3", 1e-3),
+    ("kw", "W", 1e3), ("kpa", "Pa", 1e3), ("w", "mW", 1e3),  # explicit aliases
+])
+def test_case_sensitive_units(src, dst, expected):  # F-15
+  assert math.isclose(run("unit_convert", value=1, **{"from": src, "to": dst})["value"], expected)
+
+
+@pytest.mark.parametrize("unit", ["mw", "mpa", "mv", "ma"])
+def test_ambiguous_lowercase_units_are_errors(unit):  # F-15
+  r = run("unit_convert", value=1, **{"from": unit, "to": "W"})
+  assert r.startswith("error") and "ambiguous" in r
+
+
+@pytest.mark.parametrize("unit", ["KW", "Kw", "MPA", "MOhm", "wattz", "", "  ", None, 5, ["W"]])
+def test_unknown_units_are_clear_errors(unit):  # F-15
+  r = run("unit_convert", value=1, **{"from": unit, "to": "W"})
+  assert r.startswith("error") and "unit" in r
+
+
+def test_temperature_to_non_temperature_is_error():  # F-15
+  assert run("unit_convert", value=1, **{"from": "c", "to": "W"}).startswith("error")
+  assert run("unit_convert", value=1, **{"from": "W", "to": "K"}).startswith("error")
 
 
 @pytest.mark.finding
@@ -270,3 +314,14 @@ def test_constraint_hard_string_false():
   reg = harness.ConstraintRegister()
   c = reg.upsert({"id": "a", "quantity": "q", "comparator": "<=", "limit": 1, "hard": "false"})
   assert c.hard is False
+
+
+def test_run_tool_does_not_swallow_cancel(tmp_path):  # F-13 guard
+  import taskbridge  # pylint: disable=import-outside-toplevel
+  agent = harness.build_agent(FsSession(tmp_path, "x"), harness.budget_level("L0"))
+
+  async def cancelled(name, args):
+    raise taskbridge.Cancelled()
+  agent.harness.handle_tool = cancelled
+  with pytest.raises(taskbridge.Cancelled):
+    asyncio.run(agent.run_tool("pele_check", {"name": "sum", "args": {}}))

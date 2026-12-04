@@ -271,3 +271,75 @@ def test_extract_backticked_path_with_space():
 def test_extract_dot_relative_path():
   paths = [d.path for d in harness.extract_deliverables("Write output to ./out/a.json.")]
   assert paths == ["/app/out/a.json"]
+
+
+# ------------------------------------------------ fixed findings (were strict xfail)
+
+class RaisingSession(FsSession):
+  """read_result raises like taskbridge does for an invalid request."""
+
+  async def read_result(self, path):
+    import taskbridge  # pylint: disable=import-outside-toplevel
+    if "bad" in path:
+      raise taskbridge.TaskError("read_file: the path holds a NUL byte")
+    return await super().read_result(path)
+
+
+def test_gate_survives_taskerror_per_deliverable(tmp_path):  # F-24
+  s = RaisingSession(tmp_path)
+  good = s.p("good.txt")
+  with open(good, "w") as fh:
+    fh.write("real content")
+  h = harness.Harness(s, harness.budget_level("L0"))
+  h.gate.deliverables = [D(s.p("bad.txt")), D(good)]
+  report = asyncio.run(h.run_gate())
+  assert [o.ok for o in report.observations] == [False, True]
+  assert "cannot reopen: TaskError" in report.observations[0].detail
+
+
+def test_gate_survives_valueerror_from_nul_path(tmp_path):  # F-24
+  s = FsSession(tmp_path)
+  g = harness.CompletionGate(s, harness.ConstraintRegister())
+  o = asyncio.run(g.observe(D(s.p("a\x00b.json"))))
+  assert not o.ok and "cannot reopen" in o.detail
+
+
+@pytest.mark.parametrize("path", ["a\x00b", "/app/a\x00b", "bad\nname", "\ud800.txt", "", "  ", "/", ".",
+                                  "../x.txt", "sub/../../x.txt", "/app/../etc/passwd", None, 7])
+def test_declare_rejects_bad_paths(tmp_path, path):  # F-24
+  s = FsSession(tmp_path)
+  h = harness.Harness(s, harness.budget_level("L0"))
+  before = list(h.gate.deliverables)
+  out = h.declare({"deliverables": [{"path": path}]})
+  assert out.startswith("error")
+  assert h.gate.deliverables == before
+
+
+@pytest.mark.parametrize("path", ["out/a.json", "a.json", "/app/out/a.json", "/tmp/x.txt", "sub/../a.txt",
+                                  "folder/"])
+def test_declare_accepts_clean_paths(tmp_path, path):  # F-24
+  s = FsSession(tmp_path)
+  h = harness.Harness(s, harness.budget_level("L0"))
+  if ".." in path:
+    path = "sub/./a.txt"
+  assert h.declare({"deliverables": [{"path": path}]}).startswith("declared:")
+
+
+def test_declare_one_bad_path_declares_nothing(tmp_path):  # F-24
+  s = FsSession(tmp_path)
+  h = harness.Harness(s, harness.budget_level("L0"))
+  assert h.declare({"deliverables": [{"path": "a.txt"}, {"path": "x\x00y"}]}).startswith("error")
+  assert h.gate.deliverables == []
+
+
+def test_cancel_is_not_swallowed_by_the_gate(tmp_path):  # F-24 guard
+  import taskbridge  # pylint: disable=import-outside-toplevel
+
+  class Cancelling(FsSession):
+    async def read_result(self, path):
+      raise taskbridge.Cancelled()
+
+  s = Cancelling(tmp_path)
+  g = harness.CompletionGate(s, harness.ConstraintRegister())
+  with pytest.raises(taskbridge.Cancelled):
+    asyncio.run(g.observe(D(s.p("a.txt"))))

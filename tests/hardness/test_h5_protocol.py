@@ -289,17 +289,17 @@ async def test_model_path_with_nul_never_reaches_the_wire(monkeypatch):
   assert not any("\x00" in (r.get("path") or "") for r in ev.requests)
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-24: CompletionGate does not catch TaskError (NUL/invalid declared path) -> hook crash ends the run")
-async def test_gate_survives_invalid_declared_path(monkeypatch):
+async def test_invalid_declared_path_is_refused_not_fatal(monkeypatch):  # F-24
   script = [reply(calls=call(1, "pele_declare_deliverables", deliverables=[{"path": "/app/bad\x00name.json"}])),
-            reply("done"), reply("fixed after gate message")]
+            reply("done")]
   solve = scripted_solve(monkeypatch, script)
   task = {**TASK, "limits": {**TASK["limits"], "agent_timeout_sec": 3600}}
+  ev = MiniEvaluator()
   async with Server(solve) as srv:
     async with srv.connect() as ws:
-      done = await MiniEvaluator().serve(ws, task)
-  assert done == {"type": "done", "final_message": "fixed after gate message"}
+      done = await ev.serve(ws, task)
+  assert done == {"type": "done", "final_message": "done"}
+  assert not any("\x00" in (r.get("path") or "") for r in ev.requests)
 
 
 def test_real_serve_py_subprocess_speaks_protocol(tmp_path):
