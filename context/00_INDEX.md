@@ -47,7 +47,7 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 - **Protocol tests:** the taskbridge protocol tests in `/workspace/pele-evidence/ci` give 4/4 PASS.
 - **Offline smoke:** `serve.py` against `mock_eval.py` with the model unreachable returns `done` in about 40 s on a 60 s budget.
 - **`kit validate`:** ok.
-- **`kit check`:** fails at the `model` settings stage, because there is no `MODEL_PROXY_URL`/`MODEL_PROXY_KEY` and no Docker on this box.
+- **`kit check`:** with no proxy settings, it stops at the `model` settings stage. With dummy local settings (no model is reachable, no cost), `submission.yaml` passes, the `files` stage passes (33 files: key scan, LF endings, all committed), and `build` fails because Docker is not installed on this box.
 - **Not measured:** no dev-set score and no cost. Both need paid runs after JJ sets the B02 budget cap.
 
 ## Working rules for agents
