@@ -1,0 +1,1220 @@
+{
+ "goal": "Prize",
+ "pitch": {
+  "problem": "Template agent harness leaves tasks with no exported file (2 of 29 dev tasks scored 0 with no file) and cannot recheck hard engineering limits; one broken hard limit caps an item at 0.4.",
+  "appetite_hours": 390,
+  "solution": "Fork custom-openai into pele-harness: phase controller, completion gate that reopens each deliverable, constraint register with source quotes, deterministic verifier before done, scoped-model CI; then measure ablations, a second model family and a 3-level cost curve on the 29 dev tasks and submit a Writeup with the frozen commit.",
+  "rabbit_holes": [
+   "MEP routing / geometry pack can eat days for 2 tasks",
+   "Chasing hidden-set generality with task-specific code (forbidden: no task detection)",
+   "Wall time of full 29-task passes on 5 slots",
+   "Re-running the whole dev set after any late code change",
+   "Rule conflict on which model may generate artifacts"
+  ],
+  "no_gos": [
+   "No Kaggle registration, writeup creation, submit or forum post by the bot",
+   "No GitHub repo or GitHub App install without JJ approval",
+   "No paid run before JJ sets a budget cap",
+   "No reading, printing or copying of Kaggle or cloud credentials",
+   "No code change after the Dec 27 freeze without a full re-run",
+   "No invented numbers in the Writeup: every number traces to a ledger row"
+  ]
+ },
+ "money_cap_usd": 0,
+ "money_cap_note": "PROVISIONAL: 0 means no paid run. JJ sets the real cap (B02). Lean-plan estimate is $2128 to $3569 (assumed; VM and most judge calls extra); a cap of at least the high end plus VM is needed to run everything.",
+ "secrets_rule": true,
+ "pre_mortem": [
+  {
+   "failure": "VM, Docker or proxy not ready by Dec 6, so baseline B10 slips",
+   "mitigation": "Free build work (B09, B11, B12, B14/B15 prework) continues; B10 can slip to about Dec 15 (it must precede the Dec 18 milestone canary); beyond that cut B18 and the Opus subset curve",
+   "disposition": "kill_trigger"
+  },
+  {
+   "failure": "R1 (Dec 19 to 21) shows no gain over B0 beyond noise",
+   "mitigation": "Stop adding features; ship B0 + completion gate and write honest negative results (rubric rewards ideas that failed)",
+   "disposition": "kill_trigger"
+  },
+  {
+   "failure": "Final pass or repro misses the band and the Dec 31 lock",
+   "mitigation": "One retry window (Dec 29 to 30); fresh-clone repro run twice in dry runs on Dec 13 and Dec 26",
+   "disposition": "test"
+  },
+  {
+   "failure": "Kaggle model list is 8 and Opus 5.5 is not on it",
+   "mitigation": "Model-agnostic code; lock on Dec 18 with the answer from B01 or the forum",
+   "disposition": "test"
+  },
+  {
+   "failure": "Wrong-model 403 or unchanged 400 not caught by kit check",
+   "mitigation": "Scoped-model proxy and request linter in CI (B16, B09)",
+   "disposition": "test"
+  },
+  {
+   "failure": "Spend reaches 80% of cap before R1/final",
+   "mitigation": "Cut in order: B18, B07, B22 (down to L0/L1), B21 breadth",
+   "disposition": "kill_trigger"
+  },
+  {
+   "failure": "JJ unavailable on Dec 24 to 26 or Dec 31 to Jan 2",
+   "mitigation": "JJ-only items scheduled before Dec 21 or on Jan 1 to 2; defaults recorded (solo, 8-model list, Opus 5.5)",
+   "disposition": "accepted_risk"
+  },
+  {
+   "failure": "Organizers' live dev-sample re-run differs from our artifacts",
+   "mitigation": "Artifacts only from the frozen tag via eval/run.py; repro band tested twice",
+   "disposition": "accepted_risk"
+  }
+ ],
+ "draft_submission_created": true,
+ "draft_submission_note": "LOCAL draft only: pele-evidence/WRITEUP_DRAFT.md and WRITEUP_KAGGLE.md. No Kaggle Writeup draft exists; creating or submitting it is JJ's step.",
+ "demo_recording": {
+  "mode": "screen_only",
+  "at": null,
+  "note": "No video is required by the contest; the 'demo' is the Writeup walkthrough (see DEMO_STORY.md)."
+ },
+ "kill_thresholds": {
+  "spend_pct_of_cap": 80,
+  "r1_gain_over_b0_min": 0.03,
+  "no_files_tasks_allowed_in_r1": 0
+ },
+ "fallback_cuts": [
+  "B18",
+  "B07",
+  "B22",
+  "B21"
+ ],
+ "schedule_basis": {
+  "as_of": "2026-12-02T23:00:00-05:00",
+  "tz": "America/Toronto",
+  "deadline": "2027-01-05T18:59:00-05:00",
+  "target_submit": "2027-01-02T21:00:00-05:00"
+ },
+ "bolts": [
+  {
+   "id": "B01",
+   "title": "Kaggle rules check (signed in): model list, rubric, word limit, figures, edit-after-submit, GitHub App",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Research",
+   "start": "2026-12-03",
+   "end": "2026-12-04",
+   "depends_on": "none",
+   "gate": "G1a",
+   "estimate_hours": 1,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "partial",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 21.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Official Kaggle text captured (done Dec 2). Remaining: JJ confirms (a) which models are accepted, 8 or 11, and that Opus 5.5 is on the list; (b) whether editing after submit changes the tie-break time.",
+    "hard_thresholds": [
+     "2 open questions answered or explicitly accepted as risk"
+    ],
+    "acceptance_test": "DECISIONS.md has both answers with date and source"
+   },
+   "note": "Kaggle Overview says '8 official' in one line, lists 11 elsewhere. Official text: pele-comp/KAGGLE_OFFICIAL_RULES.md."
+  },
+  {
+   "id": "B02",
+   "title": "Approve budget cap and set a GCP budget alert",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Plan",
+   "start": "2026-12-03",
+   "end": "2026-12-04",
+   "depends_on": "none",
+   "gate": "G1b",
+   "estimate_hours": 1,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "blocked-on-JJ",
+   "critical_path": true,
+   "rubric_ids": [
+    "R4"
+   ],
+   "wsjf": 28.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "A written cap in USD (Lean high estimate is about $3,570 plus VM) and an alert set at 50% and 80%.",
+    "hard_thresholds": [
+     "cap > 0 USD",
+     "alert at 80% of cap"
+    ],
+    "acceptance_test": "JJ states the cap in chat; recorded in PLAN.json money_cap_usd by the bot"
+   },
+   "note": "Nothing paid starts until this. PLAN.json holds money_cap_usd = 0 until JJ sets it."
+  },
+  {
+   "id": "B03",
+   "title": "Decide solo vs PE/EIT adviser for the lv-cable-sizing walkthrough",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Plan",
+   "start": "2026-12-03",
+   "end": "2026-12-11",
+   "depends_on": "none",
+   "gate": "G1b",
+   "estimate_hours": 0.5,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "open-default-solo",
+   "critical_path": false,
+   "rubric_ids": [
+    "R2"
+   ],
+   "wsjf": 30.0,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Choice recorded. Default if no answer: solo, walkthrough labeled standard practice, not a PE review.",
+    "hard_thresholds": [
+     "1 decision by Dec 11"
+    ],
+    "acceptance_test": "DECISIONS.md line"
+   },
+   "note": ""
+  },
+  {
+   "id": "B09",
+   "title": "CI: unit tests, mock evaluator, request linter, kit validate, kit check with cancel test",
+   "owner": "bot",
+   "owner_agent": "platform",
+   "phase": "Execute",
+   "start": "2026-12-03",
+   "end": "2026-12-12",
+   "depends_on": "B05 (kit check part only)",
+   "gate": "-",
+   "estimate_hours": 12,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 1.83,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "One command runs unit tests, 4+ mock-evaluator protocol tests, the request linter and kit validate; kit check with cancel test added once B05 is done.",
+    "hard_thresholds": [
+     "unit + protocol tests 100% pass",
+     "done within 10 s of cancel"
+    ],
+    "acceptance_test": "ci/run_protocol_tests.sh exits 0"
+   },
+   "note": "Partial: mock evaluator and 4/4 protocol tests pass (Dec 2). Free next: unit tests, linter."
+  },
+  {
+   "id": "B11",
+   "title": "Phase controller, probe, deliverable list, completion gate, finalizer, atomic writes, harness.py",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-03",
+   "end": "2026-12-12",
+   "depends_on": "none (design and code against the sample and mock evaluator; real-task tests need B05)",
+   "gate": "-",
+   "estimate_hours": 28,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R5"
+   ],
+   "wsjf": 1.04,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "harness.py + controller pass mock-evaluator tests: no task ends with a missing required path; cancel answered in 10 s.",
+    "hard_thresholds": [
+     "0 canary tasks end without deliverables (checked in B13)",
+     "protocol tests pass"
+    ],
+    "acceptance_test": "Independent tester (breaker) runs mock evaluator and reads exported files"
+   },
+   "note": "harness.py is required by Kaggle and missing today. Decoupled from B10 (earlier plan had B11 after B10)."
+  },
+  {
+   "id": "B12",
+   "title": "Model client: stream, deadline-aware retry, compact on overflow, no unchanged 400 resend, usage messages, MCP indirection",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-03",
+   "end": "2026-12-12",
+   "depends_on": "none (code against the sample; request linter from B09)",
+   "gate": "-",
+   "estimate_hours": 14,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R1",
+    "R4"
+   ],
+   "wsjf": 1.79,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Client passes the request linter; 400s are never resent unchanged; usage reported per call.",
+    "hard_thresholds": [
+     "0 unchanged-400 resends in tests",
+     "429/5xx retried until deadline margin"
+    ],
+    "acceptance_test": "Mock proxy fault-injection tests"
+   },
+   "note": ""
+  },
+  {
+   "id": "B35",
+   "title": "Draft the Kaggle forum question on the artifacts-model rule (JJ posts it himself)",
+   "owner": "bot",
+   "owner_agent": "scout",
+   "phase": "Research",
+   "start": "2026-12-03",
+   "end": "2026-12-03",
+   "depends_on": "none",
+   "gate": "G1a",
+   "estimate_hours": 1,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R4"
+   ],
+   "wsjf": 17.0,
+   "moscow": "Could",
+   "sprint_contract": {
+    "done_definition": "Question text ready: Overview lets dev artifacts come from any local/personal model; repo rules.md says artifacts must come from the declared model and a dev sample is re-run live.",
+    "hard_thresholds": [
+     "1 draft, 0 posts by the bot"
+    ],
+    "acceptance_test": "Draft file exists; JJ decides whether to post"
+   },
+   "note": "Optional. Could cut run cost a lot if organizers confirm; we follow the stricter reading meanwhile."
+  },
+  {
+   "id": "B04",
+   "title": "Provision x86 Linux VM with Docker, Vertex project, model/HF access",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Execute",
+   "start": "2026-12-04",
+   "end": "2026-12-05",
+   "depends_on": "B02",
+   "gate": "after G1b",
+   "estimate_hours": 3,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "blocked-on-B02",
+   "critical_path": true,
+   "rubric_ids": [
+    "R4"
+   ],
+   "wsjf": 8.33,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "VM reachable by the bot with Docker running, at least 32 vCPU / 128 GB / 500 GB (assumed sizing; each dev slot needs 6 CPU and 16.25 GB).",
+    "hard_thresholds": [
+     "docker run hello-world exits 0",
+     ">= 5 task slots"
+    ],
+    "acceptance_test": "Bot runs docker info and nproc on the VM"
+   },
+   "note": "VM cost is not in the estimates. The box has no Docker (checked Dec 2)."
+  },
+  {
+   "id": "B05",
+   "title": "Install uv, Harbor 0.20.0, ple @ 5cf736f, model proxy; kit check on the unmodified sample",
+   "owner": "bot",
+   "owner_agent": "platform",
+   "phase": "Execute",
+   "start": "2026-12-05",
+   "end": "2026-12-06",
+   "depends_on": "B04",
+   "gate": "after G1b",
+   "estimate_hours": 6,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "partial",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 4.33,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "kit check prints ready to submit on the unmodified custom-openai sample.",
+    "hard_thresholds": [
+     "kit check exit code 0"
+    ],
+    "acceptance_test": "Terminal log saved to evidence repo"
+   },
+   "note": "Done on the box: uv, kit deps venv, ple cloned at 5cf736f, kit validate OK. Missing: Docker, Harbor, proxy URL/key (kit check stops at the model stage)."
+  },
+  {
+   "id": "B07",
+   "title": "Regrade the template's artifacts with our judge (judge calls only)",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Execute",
+   "start": "2026-12-06",
+   "end": "2026-12-07",
+   "depends_on": "B05, B02",
+   "gate": "after G1b",
+   "estimate_hours": 4,
+   "cost_usd_estimate": [
+    20,
+    50
+   ],
+   "status_2026_12_02": "blocked-on-B02",
+   "critical_path": false,
+   "rubric_ids": [
+    "R1",
+    "R5"
+   ],
+   "wsjf": 4.5,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "29 template artifacts regraded; JUDGE_MODEL named; per-task delta against organizer rewards.",
+    "hard_thresholds": [
+     "29 of 29 tasks graded",
+     "judge named"
+    ],
+    "acceptance_test": "results.json + ledger.csv row"
+   },
+   "note": "Judge-only. Free part done: baseline mean 0.4912 and breakdown recomputed from the manifest."
+  },
+  {
+   "id": "B08",
+   "title": "Figure scripts 1 to 3 (plus cover) rendered on the template baseline",
+   "owner": "bot",
+   "owner_agent": "storyteller",
+   "phase": "Execute",
+   "start": "2026-12-06",
+   "end": "2026-12-08",
+   "depends_on": "B07",
+   "gate": "-",
+   "estimate_hours": 6,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "done-for-baseline",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 2.33,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Scripts regenerate Fig 1 architecture, Fig 2 score-vs-cost shell, Fig 3 failure breakdown, cover and Fig 4 from data files.",
+    "hard_thresholds": [
+     "3 required figures + cover render with no manual edit"
+    ],
+    "acceptance_test": "make figures exits 0"
+   },
+   "note": "Built Dec 2: figures/fig1, fig2_score_vs_cost, fig3_failure_breakdown, cover, fig4. Re-run after B07 if the regrade changes numbers."
+  },
+  {
+   "id": "B06",
+   "title": "Create private entry repo (fork custom-openai, LICENSE, harness.py) and private pele-evidence repo",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-07",
+   "end": "2026-12-07",
+   "depends_on": "JJ approval",
+   "gate": "after G1b",
+   "estimate_hours": 3,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "partial",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 6.33,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Both repos exist on GitHub as private; entry repo has submission.yaml, serve.py, harness.py, Apache-2.0 LICENSE.",
+    "hard_thresholds": [
+     "2 repos",
+     "0 secrets in history"
+    ],
+    "acceptance_test": "git ls-files check; secret grep clean"
+   },
+   "note": "Local entry repo (2 commits) and local evidence repo exist. GitHub repo creation needs JJ's explicit approval; harness.py not written (B11)."
+  },
+  {
+   "id": "B10",
+   "title": "B0 baseline: unmodified custom-openai on a 10-task canary, failure table",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Execute",
+   "start": "2026-12-07",
+   "end": "2026-12-08",
+   "depends_on": "B02, B04, B05",
+   "gate": "after G1b",
+   "estimate_hours": 8,
+   "cost_usd_estimate": [
+    150,
+    250
+   ],
+   "status_2026_12_02": "blocked-on-B02",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R4"
+   ],
+   "wsjf": 3.25,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Canary-10 scores, cost and a per-task failure table (labels F1 to F9).",
+    "hard_thresholds": [
+     "10 of 10 tasks run",
+     "usd recorded"
+    ],
+    "acceptance_test": "ledger.csv row + failure table committed"
+   },
+   "note": "First paid run. Needs cap, VM and proxy."
+  },
+  {
+   "id": "B13",
+   "title": "Repro dry run 1 on v0 (fresh clone, 3 dev tasks)",
+   "owner": "bot",
+   "owner_agent": "breaker",
+   "phase": "Execute",
+   "start": "2026-12-13",
+   "end": "2026-12-13",
+   "depends_on": "B11, B12",
+   "gate": "-",
+   "estimate_hours": 4,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1"
+   ],
+   "wsjf": 5.5,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Fresh clone of v0 re-runs 3 dev tasks; deltas inside the band (assumed: per task 0.15, mean 0.10).",
+    "hard_thresholds": [
+     "mean delta <= 0.10",
+     "task delta <= 0.15"
+    ],
+    "acceptance_test": "tools/repro_compare.py output saved"
+   },
+   "note": "Cost sits inside the dev-iteration allowance booked on B21; the band is our assumption, organizers publish none."
+  },
+  {
+   "id": "B14",
+   "title": "Constraint register + verifier layers 1, 2, 4 + fix-first loop (never cut)",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-13",
+   "end": "2026-12-18",
+   "depends_on": "B11",
+   "gate": "milestone canary Dec 18",
+   "estimate_hours": 28,
+   "cost_usd_estimate": [
+    150,
+    250
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R2"
+   ],
+   "wsjf": 1.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Verifier recomputes each registered hard limit before done; canary mean beats B0 by the pre-registered margin.",
+    "hard_thresholds": [
+     "canary mean >= B0 + 0.03 (assumed margin)"
+    ],
+    "acceptance_test": "Independent canary run by evaluator; ledger row"
+   },
+   "note": "Free pre-work now: register schema and verifier unit tests. Cost here is the one milestone canary (Lean)."
+  },
+  {
+   "id": "B15",
+   "title": "First electrical and mechanical checkers with worked-example tests",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-13",
+   "end": "2026-12-18",
+   "depends_on": "B14",
+   "gate": "-",
+   "estimate_hours": 24,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R1",
+    "R2"
+   ],
+   "wsjf": 1.0,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Voltage drop, derating, fault current, pipe flow, pump laws, life-cycle cost checkers each pass 2+ worked examples (hand-computed).",
+    "hard_thresholds": [
+     ">= 6 checkers",
+     ">= 12 worked examples pass"
+    ],
+    "acceptance_test": "pytest report"
+   },
+   "note": "Hidden set is 41 of 56 tasks electrical or mechanical. Worked-example tests can start now from public artifacts."
+  },
+  {
+   "id": "B16",
+   "title": "Chaos proxy + scoped-model proxy (declared model only) in CI",
+   "owner": "bot",
+   "owner_agent": "platform",
+   "phase": "Execute",
+   "start": "2026-12-14",
+   "end": "2026-12-18",
+   "depends_on": "B09",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R1"
+   ],
+   "wsjf": 2.0,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Chaos run: every task still ends in done with files. Scoped proxy: zero 403s on the declared model.",
+    "hard_thresholds": [
+     "0 tasks without done",
+     "0 wrong-model 403s"
+    ],
+    "acceptance_test": "CI log"
+   },
+   "note": "kit check cannot catch wrong-model 403s. Proxy code is free; full run uses B10-class spend."
+  },
+  {
+   "id": "B31",
+   "title": "Engineering walkthrough section on lv-cable-sizing (our own trajectory)",
+   "owner": "bot",
+   "owner_agent": "storyteller",
+   "phase": "Execute",
+   "start": "2026-12-14",
+   "end": "2027-01-01",
+   "depends_on": "B03, B27",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R2"
+   ],
+   "wsjf": 2.2,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Table column 'Our agent' filled from our trajectory with step numbers; 4 records kept (source revision, first row, independent check, delivered row).",
+    "hard_thresholds": [
+     ">= 4 steps with trajectory step numbers"
+    ],
+    "acceptance_test": "reviewer checks each step number against trajectory.json"
+   },
+   "note": "Free prep now: public-artifact half is already written and fact-checked."
+  },
+  {
+   "id": "B17",
+   "title": "Lock the submitted model",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Execute",
+   "start": "2026-12-18",
+   "end": "2026-12-18",
+   "depends_on": "B01, B10",
+   "gate": "model lock",
+   "estimate_hours": 1,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R3"
+   ],
+   "wsjf": 24.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "submission.yaml model_api set; DECISIONS.md line. Default: google-cloud/claude-opus-5-5.",
+    "hard_thresholds": [
+     "1 model locked"
+    ],
+    "acceptance_test": "JJ says the model in chat"
+   },
+   "note": "Depends on the 8-vs-11 answer from B01."
+  },
+  {
+   "id": "B18",
+   "title": "Geometry/BIM pack: IFC validator, clash check, .py runner (MEP routing optional)",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-19",
+   "end": "2026-12-21",
+   "depends_on": "B14",
+   "gate": "feature cutoff Dec 21",
+   "estimate_hours": 16,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": false,
+   "rubric_ids": [
+    "R1"
+   ],
+   "wsjf": 0.81,
+   "moscow": "Could",
+   "sprint_contract": {
+    "done_definition": "IFC validator and clash check run on the dev IFC tasks; MEP routing kept only if the cut rule says so.",
+    "hard_thresholds": [
+     "cut if R1 still shows both MEP routing tasks at 0 and mean gain < 0.03"
+    ],
+    "acceptance_test": "R1 result"
+   },
+   "note": "First on the cut list."
+  },
+  {
+   "id": "B19",
+   "title": "R1: full 29-task dev run + failure labels F1 to F9",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Execute",
+   "start": "2026-12-19",
+   "end": "2026-12-21",
+   "depends_on": "B14, B15, B16",
+   "gate": "feature cutoff Dec 21",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    435,
+    750
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R4"
+   ],
+   "wsjf": 2.9,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "One full pass with scores, cost, and one failure label per task.",
+    "hard_thresholds": [
+     "29 of 29 tasks run",
+     "0 tasks end with no file",
+     "mean >= 0.4912 (template composite)"
+    ],
+    "acceptance_test": "results.json + labeled failure table"
+   },
+   "note": "Wall time per pass is unknown: 5 slots (32 vCPU / 6 CPU each) gives 6 waves; if tasks average 1 to 2 h that is about 6 to 13 h (assumed)."
+  },
+  {
+   "id": "B20",
+   "title": "MEP gate + feature cutoff decision",
+   "owner": "bot",
+   "owner_agent": "planner",
+   "phase": "Execute",
+   "start": "2026-12-21",
+   "end": "2026-12-21",
+   "depends_on": "B19",
+   "gate": "feature cutoff Dec 21",
+   "estimate_hours": 3,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1"
+   ],
+   "wsjf": 7.67,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Written keep/cut decision for the MEP pack; no new features after 11:59 PM ET.",
+    "hard_thresholds": [
+     "1 decision"
+    ],
+    "acceptance_test": "DECISIONS.md"
+   },
+   "note": ""
+  },
+  {
+   "id": "B21",
+   "title": "Checker breadth from R1 failures + robustness fixes",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-22",
+   "end": "2026-12-26",
+   "depends_on": "B20",
+   "gate": "-",
+   "estimate_hours": 24,
+   "cost_usd_estimate": [
+    300,
+    480
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1"
+   ],
+   "wsjf": 0.92,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Top R1 failure classes each have a fix or a documented cut; ablation register updated.",
+    "hard_thresholds": [
+     ">= 3 controlled ablations logged"
+    ],
+    "acceptance_test": "ablations.md rows with before/after"
+   },
+   "note": "Cost shown is the Flash dev-iteration allowance for the whole build (4 full Flash passes, 4 x 29 x $2.6-4.1), spent across Dec 9 to Dec 26, booked here."
+  },
+  {
+   "id": "B22",
+   "title": "Flash ablation curve: 29 tasks at L0, L1, L2 (no export)",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Execute",
+   "start": "2026-12-22",
+   "end": "2026-12-26",
+   "depends_on": "B19",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    263,
+    420
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": false,
+   "rubric_ids": [
+    "R4"
+   ],
+   "wsjf": 2.0,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Score vs cost at 3 budget levels on all 29 tasks, plateau marked.",
+    "hard_thresholds": [
+     ">= 3 levels",
+     "29 tasks each"
+    ],
+    "acceptance_test": "ledger rows + Fig 2 script output"
+   },
+   "note": ""
+  },
+  {
+   "id": "B23",
+   "title": "Release-candidate pass + kit artifacts + repro dry run 2",
+   "owner": "bot",
+   "owner_agent": "breaker",
+   "phase": "Execute",
+   "start": "2026-12-24",
+   "end": "2026-12-26",
+   "depends_on": "B21",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    150,
+    250
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 2.5,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "RC passes kit check and kit artifacts; canary re-run matches.",
+    "hard_thresholds": [
+     "kit check exit 0",
+     "kit artifacts exit 0"
+    ],
+    "acceptance_test": "CI log"
+   },
+   "note": "Lean: RC on canary only."
+  },
+  {
+   "id": "B24",
+   "title": "Fair-play grep, listen-time check, repo size check",
+   "owner": "bot",
+   "owner_agent": "auditor",
+   "phase": "Execute",
+   "start": "2026-12-26",
+   "end": "2026-12-27",
+   "depends_on": "B21",
+   "gate": "-",
+   "estimate_hours": 5,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "free-now",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 4.6,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "No task detection, no grader/artifact reads, no secrets; serve binds within 120 s; repo under 900 MiB.",
+    "hard_thresholds": [
+     "0 grep hits",
+     "listen < 120 s",
+     "repo < 900 MiB",
+     "artifacts <= 512 MiB and <= 10,000 files"
+    ],
+    "acceptance_test": "auditor report"
+   },
+   "note": "The grep script can be written now."
+  },
+  {
+   "id": "B25",
+   "title": "Hard harness freeze: tag, kit check on the tag",
+   "owner": "bot",
+   "owner_agent": "builder",
+   "phase": "Execute",
+   "start": "2026-12-27",
+   "end": "2026-12-27",
+   "depends_on": "B23, B24",
+   "gate": "harness freeze Dec 27",
+   "estimate_hours": 3,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 8.67,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Tag created; kit check passes on the tag; any later code change forces a full 29-task re-run.",
+    "hard_thresholds": [
+     "kit check exit 0 on tag"
+    ],
+    "acceptance_test": "git tag + log"
+   },
+   "note": ""
+  },
+  {
+   "id": "B26",
+   "title": "Final committed 29-task pass, kit artifacts, fresh-clone kit check, squash history",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Test",
+   "start": "2026-12-28",
+   "end": "2026-12-29",
+   "depends_on": "B25",
+   "gate": "-",
+   "estimate_hours": 8,
+   "cost_usd_estimate": [
+    435,
+    750
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R4",
+    "R5"
+   ],
+   "wsjf": 3.75,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "artifacts/ exported by eval/run.py from the tagged harness; kit artifacts passes; one commit SHA.",
+    "hard_thresholds": [
+     "29 of 29 tasks",
+     "0 task without files",
+     "0 unchanged-400 resends"
+    ],
+    "acceptance_test": "independent tester re-reads results; SHA recorded"
+   },
+   "note": "Two days for one pass; a failed pass leaves one retry before the Dec 31 lock."
+  },
+  {
+   "id": "B27",
+   "title": "Second-model pass (cheap family), Opus subset curve, lv-cable-sizing x3 (no export)",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Test",
+   "start": "2026-12-28",
+   "end": "2026-12-30",
+   "depends_on": "B25",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    75,
+    119
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": false,
+   "rubric_ids": [
+    "R3",
+    "R4"
+   ],
+   "wsjf": 2.4,
+   "moscow": "Should",
+   "sprint_contract": {
+    "done_definition": "Same frozen tag on a second family across 29 tasks; paired W/T/L and per-discipline table.",
+    "hard_thresholds": [
+     ">= 2 model families",
+     "29 tasks each"
+    ],
+    "acceptance_test": "both results.json share one harness tree hash"
+   },
+   "note": "Lean: Flash 29 x $2.6 to 4.1. Opus subset curve is Full-plan only."
+  },
+  {
+   "id": "B28",
+   "title": "Final fresh-clone repro: RESULT PASS",
+   "owner": "bot",
+   "owner_agent": "breaker",
+   "phase": "Test",
+   "start": "2026-12-29",
+   "end": "2026-12-31",
+   "depends_on": "B26",
+   "gate": "-",
+   "estimate_hours": 6,
+   "cost_usd_estimate": [
+    150,
+    250
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 4.5,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Fresh clone re-runs random dev tasks within the band.",
+    "hard_thresholds": [
+     "mean delta <= 0.10",
+     "task delta <= 0.15"
+    ],
+    "acceptance_test": "repro_compare.py RESULT PASS"
+   },
+   "note": "Organizers also re-run a random dev sample live; our band is an assumption."
+  },
+  {
+   "id": "B29",
+   "title": "Numbers lock",
+   "owner": "bot",
+   "owner_agent": "evaluator",
+   "phase": "Test",
+   "start": "2026-12-31",
+   "end": "2026-12-31",
+   "depends_on": "B27, B28",
+   "gate": "numbers lock Dec 31",
+   "estimate_hours": 3,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R3",
+    "R4"
+   ],
+   "wsjf": 9.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "All Writeup numbers traced to ledger rows; no further runs.",
+    "hard_thresholds": [
+     "every [TBD] mapped to a ledger row"
+    ],
+    "acceptance_test": "trace table"
+   },
+   "note": "Moved from Fri Jan 1 so that submit can be Sat Jan 2."
+  },
+  {
+   "id": "B30",
+   "title": "Figures regenerated by script, full Writeup draft",
+   "owner": "bot",
+   "owner_agent": "storyteller",
+   "phase": "Test",
+   "start": "2026-12-31",
+   "end": "2027-01-01",
+   "depends_on": "B29",
+   "gate": "-",
+   "estimate_hours": 10,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5"
+   ],
+   "wsjf": 2.8,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "WRITEUP_KAGGLE.md has 0 [TBD]; 3 required figures + cover regenerated from ledger.",
+    "hard_thresholds": [
+     "words <= 1950",
+     "0 [TBD]",
+     "3 figures + cover"
+    ],
+    "acceptance_test": "tools/make_kaggle_copy.py reports 0 [TBD]"
+   },
+   "note": "Draft v3 exists (1,769 words)."
+  },
+  {
+   "id": "B32",
+   "title": "Reviewer pass (judge-sim scorecard + auditor) and JJ review",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Review",
+   "start": "2027-01-01",
+   "end": "2027-01-02",
+   "depends_on": "B30",
+   "gate": "G2",
+   "estimate_hours": 4,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 6.5,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Scorecard quotes rubric text for every line; auditor checks license, artifacts, fair-play; JJ reads the Writeup.",
+    "hard_thresholds": [
+     "5 of 5 rubric lines scored with quotes",
+     "max 2 fix cycles"
+    ],
+    "acceptance_test": "SCORECARD.json passes hh verify scorecard"
+   },
+   "note": "Gate 2 (final package) is JJ's approval in chat."
+  },
+  {
+   "id": "B33",
+   "title": "JJ installs GitHub App (if repo private), pastes SHA, sets repo link, clicks submit",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Submit",
+   "start": "2027-01-02",
+   "end": "2027-01-02",
+   "depends_on": "B32",
+   "gate": "G2",
+   "estimate_hours": 2,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "not-started",
+   "critical_path": true,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 15.0,
+   "moscow": "Must",
+   "sprint_contract": {
+    "done_definition": "Kaggle Writeup submitted with 40-char SHA at the top and repo under Project Links.",
+    "hard_thresholds": [
+     "submitted by Sat Jan 2, 9 PM ET"
+    ],
+    "acceptance_test": "Kaggle shows Submitted"
+   },
+   "note": "Only JJ clicks submit. Bot never creates or submits the Kaggle Writeup."
+  },
+  {
+   "id": "B34",
+   "title": "Buffer: Writeup-only edits if allowed; no code changes",
+   "owner": "JJ",
+   "owner_agent": "JJ",
+   "phase": "Submit",
+   "start": "2027-01-03",
+   "end": "2027-01-05",
+   "depends_on": "B33",
+   "gate": "deadline Jan 5, 6:59 PM ET",
+   "estimate_hours": 2,
+   "cost_usd_estimate": [
+    0,
+    0
+   ],
+   "status_2026_12_02": "buffer",
+   "critical_path": false,
+   "rubric_ids": [
+    "R5"
+   ],
+   "wsjf": 5.0,
+   "moscow": "Could",
+   "sprint_contract": {
+    "done_definition": "Nothing required. Deadline Tue Jan 5, 2027, 6:59 PM ET (23:59 UTC).",
+    "hard_thresholds": [
+     "0 code changes"
+    ],
+    "acceptance_test": "-"
+   },
+   "note": "Edit-after-submit effect on tie-break time is unconfirmed (B01)."
+  }
+ ]
+}

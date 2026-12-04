@@ -1,0 +1,985 @@
+# Copyright 2026 pele-harness authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""pele-harness: phase control, a completion gate, checkers and a critic.
+
+This module holds the harness logic and knows nothing about WebSockets. It
+talks to the task through a small duck-typed session (the `taskbridge.Session`
+API: `instruction`, `workdir`, `time_left()`, `read_result()`, `exec()`,
+`log()`), so tests drive it with a fake session and a fake model.
+
+Pieces (see context/harness.py.context.md):
+  - `PhaseController`: P0 probe .. P5 finalize, by share of the time budget.
+  - `extract_deliverables()` + `pele_declare_deliverables`: what must exist.
+  - `inspect_bytes()` / `CompletionGate`: reopen each deliverable at its path
+    and inspect its content (a populated sheet row, parseable JSON, ...).
+  - `ConstraintRegister`: each hard limit with its source quote and value.
+  - `CHECKERS`: deterministic engineering formulas the model can call.
+  - `Critic`: one fresh-context review of the asks before `done`.
+  - `ArtifactLog`: when each deliverable first passed the gate.
+  - `BudgetLevel`: L0 / L1 / L2 knob (env `PELE_BUDGET_LEVEL`).
+  - `solve(session)`: builds the agent (agent_core.Agent + hooks) and runs it.
+
+Nothing here reads graders, reference files or `artifacts/`, and nothing
+branches on task identity (docs/rules.md, Fair play). Task text stays in
+memory; only paths, check names and timings are logged.
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import io
+import json
+import math
+import os
+import posixpath
+import re
+import sys
+import time
+import zipfile
+from typing import Any, Callable
+
+# ---------------------------------------------------------------- budget knob
+
+
+@dataclasses.dataclass(frozen=True)
+class BudgetLevel:
+  """How much extra checking the harness buys on top of the base loop."""
+
+  name: str
+  gate_rounds: int  # times a failed gate may send the model back to work
+  critic_calls: int  # fresh-context critic calls per task
+  gate_poll_sec: float  # least time between automatic gate checks
+
+
+BUDGET_LEVELS = {
+    "L0": BudgetLevel("L0", gate_rounds=1, critic_calls=0, gate_poll_sec=600),
+    "L1": BudgetLevel("L1", gate_rounds=3, critic_calls=1, gate_poll_sec=300),
+    "L2": BudgetLevel("L2", gate_rounds=3, critic_calls=2, gate_poll_sec=120),
+}
+
+
+def budget_level(value: str | None = None) -> BudgetLevel:
+  """Returns the level named by `value` or env `PELE_BUDGET_LEVEL` (L1)."""
+  name = (value or os.environ.get("PELE_BUDGET_LEVEL") or "L1").upper()
+  return BUDGET_LEVELS.get(name, BUDGET_LEVELS["L1"])
+
+
+# ----------------------------------------------------------- phase controller
+
+
+@dataclasses.dataclass(frozen=True)
+class Phase:
+  name: str
+  end_share: float  # phase ends at this share of the total budget
+  directive: str
+
+
+PROBE_CAP_SEC = 300  # P0 lasts at most 5 minutes
+PHASES = (
+    Phase(
+        "P0_probe",
+        0.12,
+        "PHASE P0 PROBE: read the whole task and list the given files. Call"
+        " pele_declare_deliverables with every file or action the task asks"
+        " for, and pele_constraint for every hard limit with its source quote.",
+    ),
+    Phase(
+        "P1_plan",
+        0.12,
+        "PHASE P1 PLAN: choose the method, write a short plan, and make sure"
+        " every deliverable and hard limit is declared.",
+    ),
+    Phase(
+        "P2_draft",
+        0.45,
+        "PHASE P2 DRAFT: write a complete, compliant first version of every"
+        " deliverable at its exact path now, then improve it. A populated file"
+        " early beats a perfect file late.",
+    ),
+    Phase(
+        "P3_optimize",
+        0.65,
+        "PHASE P3 OPTIMIZE: improve the design objective while keeping every"
+        " hard limit met; record each new value with pele_constraint.",
+    ),
+    Phase(
+        "P4_verify",
+        0.88,
+        "PHASE P4 VERIFY: recompute every hard limit with code or pele_check,"
+        " reopen every deliverable, and fix what fails. No new features.",
+    ),
+    Phase(
+        "P5_finalize",
+        1.0,
+        "PHASE P5 FINALIZE: stop changing the design. Make sure every"
+        " deliverable is saved and readable, then answer with your summary.",
+    ),
+)
+
+
+class PhaseController:
+  """Maps elapsed time to a phase and reports each phase change once."""
+
+  def __init__(self, total_sec: float | None):
+    self.total = total_sec if total_sec and total_sec > 0 else None
+    self.current: Phase | None = None
+
+  def ends_at(self, phase: Phase) -> float | None:
+    """Returns the phase's end in seconds from the start, or None if untimed."""
+    if self.total is None:
+      return None
+    end = phase.end_share * self.total
+    if phase.name == "P0_probe":
+      end = min(end, PROBE_CAP_SEC)
+    return end
+
+  def phase_at(self, elapsed: float) -> Phase:
+    """Returns the phase for `elapsed` seconds (P2 when untimed)."""
+    if self.total is None:
+      return PHASES[2]
+    for phase in PHASES:
+      end = self.ends_at(phase)
+      if end is not None and elapsed < end:
+        return phase
+    return PHASES[-1]
+
+  def advance(self, elapsed: float) -> Phase | None:
+    """Returns the new phase if `elapsed` moved into one, else None."""
+    phase = self.phase_at(elapsed)
+    if phase is self.current:
+      return None
+    self.current = phase
+    return phase
+
+
+# -------------------------------------------------------------- deliverables
+
+DELIVERABLE_EXT = (
+    "xlsx", "xlsm", "csv", "json", "md", "txt", "docx", "pdf", "pptx", "py",
+    "ifc", "dxf", "svg", "png", "jpg", "html", "yaml", "yml", "xml", "zip",
+    "step", "stp", "stl", "tex", "ipynb", "m", "inp", "dat",
+)
+PATH_RE = re.compile(
+    r"(?<![\w./-])((?:/[\w.-]+)+/?|[\w-]+(?:/[\w.-]+)*\.(?:"
+    + "|".join(DELIVERABLE_EXT)
+    + r"))(?![\w/])",
+    re.I,
+)
+OUTPUT_WORDS = re.compile(
+    r"\b(write|save|create|produce|deliver|output|generate|export|submit"
+    r"|report|prepare|draft|place|put|store|return)\w*\b",
+    re.I,
+)
+INPUT_WORDS = re.compile(
+    r"\b(read|given|provided|attached|input|existing|located|found|use"
+    r"|uses|using|reference|see|from)\b",
+    re.I,
+)
+
+
+@dataclasses.dataclass
+class Deliverable:
+  """One thing the task asks for: a file, a folder, or an app action."""
+
+  path: str  # container path; ending in "/" means a folder; "" for actions
+  kind: str = "file"  # file | folder | action
+  sheet: str = ""  # xlsx: a sheet that must hold a populated row
+  must_contain: tuple[str, ...] = ()  # text that must appear in a text file
+  action: str = ""  # action: what was done (e.g. "create ticket")
+  evidence: str = ""  # action: text from the tool result that proves it
+  source: str = "extracted"  # extracted | declared
+
+
+def _absolute(path: str, workdir: str) -> str:
+  path = path.strip().strip("`'\"")
+  if not path.startswith("/"):
+    path = posixpath.join(workdir, path)
+  folder = path.endswith("/")
+  path = posixpath.normpath(path)
+  return path + "/" if folder and path != "/" else path
+
+
+def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Deliverable]:
+  """Finds output paths in the task text by wording, never by task identity.
+
+  A path counts when its sentence uses an output verb (write, save, ...) and
+  the words just before it are not input wording (read, given, ...). The model
+  corrects the list with pele_declare_deliverables.
+
+  Args:
+    instruction: The task text.
+    workdir: The task container's working directory.
+
+  Returns:
+    Deliverables in order of first mention, without duplicates.
+  """
+  found: dict[str, Deliverable] = {}
+  for sentence in re.split(r"(?<=[.!?:;])\s+|\n", instruction):
+    if not OUTPUT_WORDS.search(sentence):
+      continue
+    for match in PATH_RE.finditer(sentence):
+      raw = match.group(1).rstrip(".,;:")  # sentence punctuation is not part of a path
+      if raw.startswith("/") and "." not in posixpath.basename(raw.rstrip("/")) \
+          and not raw.endswith("/"):
+        continue  # a bare absolute name like /app is a directory hint
+      before = sentence[max(0, match.start() - 40) : match.start()]
+      after_verb = OUTPUT_WORDS.search(before)
+      if INPUT_WORDS.search(before) and not after_verb:
+        continue
+      path = _absolute(raw, workdir)
+      if path.rstrip("/") == workdir.rstrip("/"):
+        continue
+      kind = "folder" if path.endswith("/") else "file"
+      found.setdefault(path, Deliverable(path=path, kind=kind))
+  return list(found.values())
+
+
+# ----------------------------------------------------- content inspection
+
+
+@dataclasses.dataclass
+class Observation:
+  """What the gate saw when it reopened one deliverable."""
+
+  path: str
+  ok: bool
+  detail: str
+  size: int = 0
+
+
+SHEET_ROW_RE = re.compile(rb"<(?:\w+:)?c\b[^>]*>(?:(?!</(?:\w+:)?c>).)*?<(?:\w+:)?(?:v|t)\b[^>]*>[^<]+", re.S)
+
+
+def _xlsx_sheets(z: zipfile.ZipFile) -> dict[str, str]:
+  """Maps sheet names to their part paths in an xlsx package."""
+  wb = z.read("xl/workbook.xml").decode("utf-8", "replace")
+  rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "replace") \
+      if "xl/_rels/workbook.xml.rels" in z.namelist() else ""
+  targets = {}
+  for rel in re.finditer(r"<Relationship\b[^>]*>", rels):
+    tag = rel.group(0)
+    rid = re.search(r'Id="([^"]+)"', tag)
+    target = re.search(r'Target="([^"]+)"', tag)
+    if rid and target:
+      t = target.group(1)
+      t = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join("xl", t))
+      targets[rid.group(1)] = t
+  sheets = {}
+  for sheet in re.finditer(r"<(?:\w+:)?sheet\b[^>]*>", wb):
+    tag = sheet.group(0)
+    name = re.search(r'name="([^"]*)"', tag)
+    rid = re.search(r'r:id="([^"]+)"', tag) or re.search(r'\bid="([^"]+)"', tag)
+    if name and rid and rid.group(1) in targets:
+      sheets[_xml_unescape(name.group(1))] = targets[rid.group(1)]
+  return sheets
+
+
+def _xml_unescape(text: str) -> str:
+  return (text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+          .replace("&apos;", "'").replace("&amp;", "&"))
+
+
+def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
+                  truncated: bool = False) -> Observation:
+  """Checks that a reopened deliverable has real content of its format.
+
+  Args:
+    d: The deliverable.
+    data: Its bytes (possibly the first 10 MB only).
+    size: Its full size, if known.
+    truncated: Whether `data` is only the start of the file.
+
+  Returns:
+    An Observation; `ok` is False with the reason when the content fails.
+  """
+  size = len(data) if size is None else size
+  path = d.path
+  ext = posixpath.splitext(path)[1].lower().lstrip(".")
+  if size == 0 or not data.strip():
+    return Observation(path, False, "file is empty", size)
+  if truncated:
+    return Observation(path, True, f"{size} bytes (too large to inspect fully)", size)
+  try:
+    if ext in ("xlsx", "xlsm", "docx", "pptx", "zip"):
+      try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+      except zipfile.BadZipFile:
+        return Observation(path, False, f"not a valid .{ext} (zip) file", size)
+      with z:
+        names = set(z.namelist())
+        if ext in ("xlsx", "xlsm"):
+          if "xl/workbook.xml" not in names:
+            return Observation(path, False, "xlsx has no xl/workbook.xml", size)
+          sheets = _xlsx_sheets(z)
+          populated = [n for n, part in sheets.items()
+                       if part in names and SHEET_ROW_RE.search(z.read(part))]
+          if d.sheet and d.sheet not in sheets:
+            return Observation(path, False, f"sheet {d.sheet!r} is missing (sheets: {sorted(sheets)})", size)
+          if d.sheet and d.sheet not in populated:
+            return Observation(path, False, f"sheet {d.sheet!r} has no populated cell", size)
+          if not populated:
+            return Observation(path, False, "no sheet has a populated cell", size)
+          return Observation(path, True, f"xlsx, populated sheets: {populated}", size)
+        if ext == "docx":
+          if "word/document.xml" not in names:
+            return Observation(path, False, "docx has no word/document.xml", size)
+          text = re.sub(rb"<[^>]+>", b"", z.read("word/document.xml")).strip()
+          if not text:
+            return Observation(path, False, "docx has no text", size)
+          return _contains(d, text.decode("utf-8", "replace"), size, "docx")
+        if ext == "pptx":
+          slides = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+          if not slides:
+            return Observation(path, False, "pptx has no slides", size)
+          return Observation(path, True, f"pptx, {len(slides)} slides", size)
+        return Observation(path, True, f"zip, {len(names)} entries", size)
+    if ext == "pdf":
+      if not data.startswith(b"%PDF-"):
+        return Observation(path, False, "does not start with %PDF-", size)
+      return Observation(path, True, "pdf", size)
+    if ext == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+      return Observation(path, False, "not a PNG file", size)
+    if ext in ("jpg", "jpeg") and not data.startswith(b"\xff\xd8"):
+      return Observation(path, False, "not a JPEG file", size)
+    if ext in ("png", "jpg", "jpeg", "stl", "dat"):
+      return Observation(path, True, f"{ext}, {size} bytes", size)
+    text = data.decode("utf-8")
+    if ext in ("json", "ipynb"):
+      value = json.loads(text)
+      if value in ({}, [], None, ""):
+        return Observation(path, False, "JSON is empty", size)
+    elif ext == "csv":
+      rows = [r for r in text.splitlines() if r.strip().strip(",;")]
+      if len(rows) < 2:
+        return Observation(path, False, "CSV has a header but no data row", size)
+    elif ext == "py":
+      compile(text, path, "exec")
+    elif ext == "ifc" and "ISO-10303-21" not in text[:200]:
+      return Observation(path, False, "IFC lacks the ISO-10303-21 header", size)
+    elif ext == "dxf" and "SECTION" not in text:
+      return Observation(path, False, "DXF has no SECTION", size)
+    return _contains(d, text, size, ext or "text")
+  except (ValueError, SyntaxError, KeyError) as exc:
+    return Observation(path, False, f"cannot parse as .{ext}: {type(exc).__name__}: {str(exc)[:200]}", size)
+
+
+def _contains(d: Deliverable, text: str, size: int, kind: str) -> Observation:
+  missing = [m for m in d.must_contain if m.lower() not in text.lower()]
+  if missing:
+    return Observation(d.path, False, f"{kind} lacks required text: {missing}", size)
+  return Observation(d.path, True, f"{kind}, {size} bytes", size)
+
+
+# ------------------------------------------------------- constraint register
+
+COMPARATORS: dict[str, Callable[[float, float, float], bool]] = {
+    "<=": lambda v, lim, tol: v <= lim + tol,
+    "<": lambda v, lim, tol: v < lim + tol,
+    ">=": lambda v, lim, tol: v >= lim - tol,
+    ">": lambda v, lim, tol: v > lim - tol,
+    "==": lambda v, lim, tol: abs(v - lim) <= tol,
+}
+
+
+@dataclasses.dataclass
+class Constraint:
+  """One limit from the task, with its quote and the design's current value."""
+
+  id: str
+  quantity: str
+  comparator: str
+  limit: float
+  unit: str = ""
+  hard: bool = True
+  source_quote: str = ""
+  value: float | None = None
+  tolerance: float = 0.0
+
+  def verdict(self) -> str:
+    if self.value is None:
+      return "unknown"
+    ok = COMPARATORS[self.comparator](self.value, self.limit, self.tolerance)
+    return "met" if ok else "violated"
+
+
+class ConstraintRegister:
+  """Holds constraints by id; re-declaring an id updates it."""
+
+  def __init__(self):
+    self.items: dict[str, Constraint] = {}
+
+  def upsert(self, args: dict[str, Any]) -> Constraint:
+    cid = str(args.get("id") or "").strip()
+    if not cid:
+      raise ValueError("id is required")
+    old = self.items.get(cid)
+    fields = dataclasses.asdict(old) if old else {"id": cid}
+    for key in ("quantity", "comparator", "unit", "source_quote"):
+      if args.get(key) is not None:
+        fields[key] = str(args[key])
+    for key in ("limit", "value", "tolerance"):
+      if args.get(key) is not None:
+        number = float(args[key])
+        if not math.isfinite(number):
+          raise ValueError(f"{key} must be a finite number")
+        fields[key] = number
+    if args.get("hard") is not None:
+      fields["hard"] = bool(args["hard"])
+    if fields.get("comparator") not in COMPARATORS:
+      raise ValueError(f"comparator must be one of {list(COMPARATORS)}")
+    if "limit" not in fields or "quantity" not in fields:
+      raise ValueError("quantity and limit are required the first time")
+    c = Constraint(**fields)
+    self.items[cid] = c
+    return c
+
+  def verdicts(self) -> dict[str, str]:
+    return {cid: c.verdict() for cid, c in self.items.items()}
+
+  def blocking(self) -> list[Constraint]:
+    """Hard constraints that are violated or still have no value."""
+    return [c for c in self.items.values() if c.hard and c.verdict() != "met"]
+
+
+# -------------------------------------------------------- deterministic checks
+
+
+def _num(args: dict[str, Any], key: str) -> float:
+  if key not in args:
+    raise ValueError(f"missing argument {key}")
+  value = float(args[key])
+  if not math.isfinite(value):
+    raise ValueError(f"{key} must be finite")
+  return value
+
+
+def check_compare(a):
+  value, limit = _num(a, "value"), _num(a, "limit")
+  op = str(a.get("comparator", "<="))
+  if op not in COMPARATORS:
+    raise ValueError(f"comparator must be one of {list(COMPARATORS)}")
+  tol = float(a.get("tolerance", 0.0))
+  return {"ok": COMPARATORS[op](value, limit, tol), "margin": limit - value}
+
+
+def check_voltage_drop_1ph(a):
+  """Two-wire drop: 2 * I * L * R (R in ohm/km, L one-way in m)."""
+  i, l, r, v = _num(a, "current_a"), _num(a, "length_m"), _num(a, "r_ohm_per_km"), _num(a, "voltage_v")
+  drop = 2 * i * (l / 1000.0) * r
+  return {"drop_v": drop, "drop_pct": 100.0 * drop / v}
+
+
+def check_voltage_drop_3ph(a):
+  """Three-phase drop: sqrt(3) * I * L * (R cos(phi) + X sin(phi))."""
+  i, l, v = _num(a, "current_a"), _num(a, "length_m"), _num(a, "voltage_v")
+  r, x = _num(a, "r_ohm_per_km"), float(a.get("x_ohm_per_km", 0.0))
+  pf = float(a.get("power_factor", 1.0))
+  if not 0 < pf <= 1:
+    raise ValueError("power_factor must be in (0, 1]")
+  sin = math.sqrt(1 - pf * pf)
+  drop = math.sqrt(3) * i * (l / 1000.0) * (r * pf + x * sin)
+  return {"drop_v": drop, "drop_pct": 100.0 * drop / v}
+
+
+def check_pump_affinity(a):
+  """Affinity laws for a speed change: Q ~ n, H ~ n^2, P ~ n^3."""
+  ratio = _num(a, "speed_new") / _num(a, "speed_old")
+  out = {"ratio": ratio}
+  if "flow" in a:
+    out["flow"] = _num(a, "flow") * ratio
+  if "head" in a:
+    out["head"] = _num(a, "head") * ratio**2
+  if "power" in a:
+    out["power"] = _num(a, "power") * ratio**3
+  return out
+
+
+def check_beam_ss_udl(a):
+  """Simply supported beam, uniform load w over span L (consistent units)."""
+  w, l = _num(a, "w"), _num(a, "span")
+  out = {"m_max": w * l**2 / 8.0, "v_max": w * l / 2.0}
+  if "e" in a and "i" in a:
+    out["deflection_max"] = 5 * w * l**4 / (384.0 * _num(a, "e") * _num(a, "i"))
+  return out
+
+
+def check_present_worth(a):
+  """Present worth of cash flows [c0, c1, ...] at discount rate r per period."""
+  rate = _num(a, "rate")
+  flows = [float(x) for x in a.get("cash_flows", [])]
+  if not flows:
+    raise ValueError("cash_flows must be a non-empty list")
+  return {"present_worth": sum(c / (1 + rate) ** t for t, c in enumerate(flows))}
+
+
+def check_sum(a):
+  values = [float(x) for x in a.get("values", [])]
+  total = math.fsum(values)
+  out = {"sum": total, "count": len(values)}
+  if "limit" in a:
+    out.update(check_compare({**a, "value": total}))
+  return out
+
+
+# exact or standard conversion factors to SI base units
+UNITS = {
+    "m": ("length", 1.0), "mm": ("length", 1e-3), "cm": ("length", 1e-2),
+    "km": ("length", 1e3), "in": ("length", 0.0254), "ft": ("length", 0.3048),
+    "pa": ("pressure", 1.0), "kpa": ("pressure", 1e3), "mpa": ("pressure", 1e6),
+    "bar": ("pressure", 1e5), "psi": ("pressure", 6894.757293168361),
+    "w": ("power", 1.0), "kw": ("power", 1e3), "mw": ("power", 1e6),
+    "hp": ("power", 745.6998715822702),
+    "n": ("force", 1.0), "kn": ("force", 1e3), "lbf": ("force", 4.4482216152605),
+    "kg": ("mass", 1.0), "lb": ("mass", 0.45359237), "t": ("mass", 1e3),
+    "m3": ("volume", 1.0), "l": ("volume", 1e-3), "gal_us": ("volume", 0.003785411784),
+}
+
+
+def check_unit_convert(a):
+  value = _num(a, "value")
+  src, dst = str(a.get("from", "")).lower(), str(a.get("to", "")).lower()
+  temps = {"c", "f", "k"}
+  if src in temps and dst in temps:
+    kelvin = {"c": value + 273.15, "f": (value - 32) * 5 / 9 + 273.15, "k": value}[src]
+    out = {"c": kelvin - 273.15, "f": (kelvin - 273.15) * 9 / 5 + 32, "k": kelvin}[dst]
+    return {"value": out, "unit": dst}
+  if src not in UNITS or dst not in UNITS:
+    raise ValueError(f"unknown unit; known: {sorted(UNITS) + sorted(temps)}")
+  if UNITS[src][0] != UNITS[dst][0]:
+    raise ValueError(f"cannot convert {UNITS[src][0]} to {UNITS[dst][0]}")
+  return {"value": value * UNITS[src][1] / UNITS[dst][1], "unit": dst}
+
+
+CHECKERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "compare": check_compare,
+    "sum": check_sum,
+    "voltage_drop_1ph": check_voltage_drop_1ph,
+    "voltage_drop_3ph": check_voltage_drop_3ph,
+    "pump_affinity": check_pump_affinity,
+    "beam_ss_udl": check_beam_ss_udl,
+    "present_worth": check_present_worth,
+    "unit_convert": check_unit_convert,
+}
+
+
+def run_checker(name: str, args: dict[str, Any]) -> str:
+  """Runs one checker and returns its JSON result or an error string."""
+  fn = CHECKERS.get(name)
+  if fn is None:
+    return f"error: no checker {name!r}; available: {sorted(CHECKERS)}"
+  try:
+    return json.dumps(fn(args or {}))
+  except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
+    return f"error: {type(exc).__name__}: {exc}"
+
+
+# ------------------------------------------------------------ artifact log
+
+
+class ArtifactLog:
+  """Records when each deliverable first passed the gate (paths only)."""
+
+  def __init__(self, clock: Callable[[], float] = time.monotonic):
+    self.clock = clock
+    self.start = clock()
+    self.first_ok: dict[str, float] = {}
+    self.first_all_ok: float | None = None
+
+  def record(self, observations: list[Observation]) -> list[str]:
+    """Notes newly passing paths; returns them."""
+    now = self.clock() - self.start
+    new = []
+    for o in observations:
+      if o.ok and o.path not in self.first_ok:
+        self.first_ok[o.path] = now
+        new.append(o.path)
+    if observations and all(o.ok for o in observations) and self.first_all_ok is None:
+      self.first_all_ok = now
+    return new
+
+  def summary(self) -> dict[str, Any]:
+    return {
+        "first_ok_sec": {p: round(t, 1) for p, t in self.first_ok.items()},
+        "first_all_ok_sec": None if self.first_all_ok is None else round(self.first_all_ok, 1),
+    }
+
+
+# ---------------------------------------------------------- completion gate
+
+
+@dataclasses.dataclass
+class GateReport:
+  observations: list[Observation]
+  blocking_constraints: list[Constraint]
+
+  @property
+  def passed(self) -> bool:
+    return all(o.ok for o in self.observations) and not self.blocking_constraints
+
+  def text(self) -> str:
+    lines = []
+    for o in self.observations:
+      lines.append(f"- {'OK  ' if o.ok else 'FAIL'} {o.path or '(action)'}: {o.detail}")
+    for c in self.blocking_constraints:
+      lines.append(
+          f"- FAIL constraint {c.id} ({c.quantity} {c.comparator} {c.limit:g} {c.unit}):"
+          f" {c.verdict()}, value {c.value}"
+      )
+    return "\n".join(lines) or "- no deliverables declared"
+
+
+class CompletionGate:
+  """Reopens every deliverable at its path through the session."""
+
+  def __init__(self, session: Any, constraints: ConstraintRegister):
+    self.session = session
+    self.constraints = constraints
+    self.deliverables: list[Deliverable] = []
+    self.tool_outputs: list[str] = []  # recent MCP results, for action evidence
+    self.history: list[GateReport] = []  # failed observations are kept
+
+  def note_tool_output(self, text: str) -> None:
+    self.tool_outputs.append(text[-20000:])
+    del self.tool_outputs[:-50]
+
+  async def observe(self, d: Deliverable) -> Observation:
+    if d.kind == "action":
+      if not d.evidence:
+        return Observation("", False, f"action {d.action!r} has no recorded evidence")
+      if not any(d.evidence in out for out in self.tool_outputs):
+        return Observation("", False, f"action {d.action!r}: evidence not found in any tool result")
+      return Observation("", True, f"action {d.action!r} confirmed by a tool result")
+    if d.kind == "folder":
+      result = await self.session.exec(
+          f"find {_quote(d.path)} -type f -size +0 2>/dev/null | head -n 1000 | wc -l",
+          timeout_sec=60,
+      )
+      count = int((result.get("output") or "0").strip().splitlines()[-1] or 0) \
+          if result.get("exit_code") == 0 else 0
+      ok = count > 0
+      return Observation(d.path, ok, f"folder with {count} non-empty files" if ok else "folder missing or empty")
+    result = await self.session.read_result(d.path)
+    if not result.get("ok"):
+      return Observation(d.path, False, f"cannot reopen: {str(result.get('error'))[:200]}")
+    data = base64.b64decode(result.get("content_b64") or "")
+    return inspect_bytes(d, data, result.get("size"), bool(result.get("truncated")))
+
+  async def check(self) -> GateReport:
+    observations = [await self.observe(d) for d in self.deliverables]
+    report = GateReport(observations, self.constraints.blocking())
+    self.history.append(report)
+    return report
+
+
+def _quote(path: str) -> str:
+  return "'" + path.replace("'", "'\\''") + "'"
+
+
+# --------------------------------------------------------------------- critic
+
+CRITIC_SYSTEM = """You are a strict reviewer. You see a task, the list of its deliverables with the harness's \
+inspection of each, and its registered constraints. You cannot run tools. List every explicit ask in the task that \
+the evidence does not show as done (a missing file, a missing sheet or section, an unmet limit, an unanswered \
+question). Answer with JSON only: {"unmet": ["..."]}, an empty list when everything is covered."""
+
+
+def parse_critic(text: str) -> list[str]:
+  """Reads the critic's JSON answer; returns [] when it cannot be parsed."""
+  match = re.search(r"\{.*\}", text or "", re.S)
+  if not match:
+    return []
+  try:
+    value = json.loads(match.group(0))
+  except ValueError:
+    return []
+  unmet = value.get("unmet") if isinstance(value, dict) else None
+  return [str(u)[:500] for u in unmet][:20] if isinstance(unmet, list) else []
+
+
+class Critic:
+  """One fresh-context model call (no conversation history) per use.
+
+  `ask` is an async callable(messages) -> text; in production it is a second
+  agent_core.Agent's `complete(tool_choice="none")`, which keeps the base
+  loop's retry rules (a 400 is never resent unchanged).
+  """
+
+  def __init__(self, ask: Callable[[list[dict[str, Any]]], Any]):
+    self.ask = ask
+    self.calls = 0
+
+  async def review(self, instruction: str, report: GateReport,
+                   constraints: ConstraintRegister, answer: str) -> list[str]:
+    self.calls += 1
+    body = (
+        f"TASK:\n{instruction}\n\nINSPECTION OF DELIVERABLES:\n{report.text()}\n\n"
+        "CONSTRAINTS:\n"
+        + json.dumps([dataclasses.asdict(c) | {"verdict": c.verdict()}
+                      for c in constraints.items.values()])
+        + f"\n\nTHE AGENT'S FINAL ANSWER:\n{answer[:8000]}"
+    )
+    text = await self.ask([
+        {"role": "system", "content": CRITIC_SYSTEM},
+        {"role": "user", "content": body},
+    ])
+    return parse_critic(text)
+
+
+# ------------------------------------------------------------ harness state
+
+PELE_PROMPT = """
+
+Harness protocol (pele-harness):
+- Early, call pele_declare_deliverables with every file (exact path) and every app action the task asks for.
+- Call pele_constraint for every hard limit, quoting the task text in source_quote; call it again with value= \
+whenever the design's value changes.
+- Use pele_check for standard engineering formulas and comparisons instead of mental arithmetic.
+- When you answer without a tool, the harness reopens every deliverable and checks every hard limit. If something \
+fails, you are sent back with the failures."""
+
+
+class Harness:
+  """Transport-free state and decisions shared by the agent hooks."""
+
+  def __init__(self, session: Any, level: BudgetLevel | None = None,
+               critic: Critic | None = None,
+               clock: Callable[[], float] = time.monotonic):
+    self.session = session
+    self.level = level or budget_level()
+    self.clock = clock
+    self.start = clock()
+    left = session.time_left()
+    self.phases = PhaseController(left)
+    self.constraints = ConstraintRegister()
+    self.gate = CompletionGate(session, self.constraints)
+    self.gate.deliverables = extract_deliverables(session.instruction, session.workdir)
+    self.log = ArtifactLog(clock)
+    self.critic = critic
+    self.gate_rounds = 0
+    self.last_gate = -math.inf
+    self.dirty = False  # a write happened since the last gate check
+
+  def elapsed(self) -> float:
+    return self.clock() - self.start
+
+  # --- tools
+  def declare(self, args: dict[str, Any]) -> str:
+    items = args.get("deliverables")
+    if not isinstance(items, list) or not items:
+      return "error: deliverables must be a non-empty list"
+    out = []
+    for item in items:
+      if not isinstance(item, dict):
+        return "error: each deliverable is an object"
+      kind = str(item.get("kind") or ("folder" if str(item.get("path", "")).endswith("/") else "file"))
+      if kind not in ("file", "folder", "action"):
+        return f"error: kind must be file, folder or action, not {kind!r}"
+      if kind == "action":
+        if not item.get("action"):
+          return "error: an action needs its 'action' description"
+        out.append(Deliverable("", "action", action=str(item["action"]),
+                               evidence=str(item.get("evidence") or ""), source="declared"))
+        continue
+      if not item.get("path"):
+        return "error: a file or folder needs its path"
+      out.append(Deliverable(
+          _absolute(str(item["path"]), self.session.workdir), kind,
+          sheet=str(item.get("sheet") or ""),
+          must_contain=tuple(str(x) for x in item.get("must_contain") or ()),
+          source="declared"))
+    self.gate.deliverables = out
+    return "declared:\n" + "\n".join(
+        f"- {d.kind} {d.path or d.action}" + (f" sheet={d.sheet}" if d.sheet else "") for d in out)
+
+  def constraint(self, args: dict[str, Any]) -> str:
+    try:
+      c = self.constraints.upsert(args)
+    except (ValueError, TypeError) as exc:
+      return f"error: {exc}"
+    return json.dumps({"id": c.id, "verdict": c.verdict(), "registered": len(self.constraints.items)})
+
+  async def gate_status(self) -> str:
+    report = await self.run_gate()
+    return ("PASS" if report.passed else "FAIL") + "\n" + report.text()
+
+  async def run_gate(self) -> GateReport:
+    report = await self.gate.check()
+    self.last_gate = self.elapsed()
+    self.dirty = False
+    new = self.log.record(report.observations)
+    for path in new:
+      await self.session.log(f"pele: first OK {path or '(action)'} at {self.log.first_ok[path]:.0f}s")
+    return report
+
+  async def handle_tool(self, name: str, args: dict[str, Any]) -> str | None:
+    """Runs a pele_* tool; returns None for any other name."""
+    if name == "pele_declare_deliverables":
+      return self.declare(args)
+    if name == "pele_constraint":
+      return self.constraint(args)
+    if name == "pele_check":
+      return run_checker(str(args.get("name", "")), args.get("args") or {})
+    if name == "pele_gate_status":
+      return await self.gate_status()
+    if name == "pele_record_action":
+      action, evidence = str(args.get("action", "")), str(args.get("evidence", ""))
+      for d in self.gate.deliverables:
+        if d.kind == "action" and d.action == action:
+          d.evidence = evidence
+          return "recorded"
+      self.gate.deliverables.append(Deliverable("", "action", action=action, evidence=evidence, source="declared"))
+      return "recorded (new action deliverable)"
+    return None
+
+  # --- hooks
+  async def after_tools(self) -> str | None:
+    notes = []
+    phase = self.phases.advance(self.elapsed())
+    if phase is not None:
+      await self.session.log(f"pele: phase {phase.name} at {self.elapsed():.0f}s")
+      notes.append(f"[{phase.directive}]")
+    if (self.dirty and self.gate.deliverables
+        and self.elapsed() - self.last_gate >= self.level.gate_poll_sec):
+      report = await self.run_gate()
+      if not report.passed and phase is not None and phase.name in ("P4_verify", "P5_finalize"):
+        notes.append("[Gate check]\n" + report.text())
+    return "\n".join(notes) or None
+
+  async def before_finish(self, answer: str, margin_sec: float) -> str | None:
+    left = self.session.time_left()
+    if left is not None and left < margin_sec:
+      return None  # no time for another round
+    report = await self.run_gate()
+    if not report.passed:
+      if self.gate_rounds >= self.level.gate_rounds:
+        await self.session.log("pele: gate still failing; out of gate rounds")
+        return None
+      self.gate_rounds += 1
+      await self.session.log(f"pele: gate FAIL round {self.gate_rounds}")
+      return ("The completion gate reopened your deliverables and found problems:\n"
+              + report.text()
+              + "\nFix them (or correct the list with pele_declare_deliverables if a path is not a"
+              " deliverable), then answer again with your summary.")
+    if self.critic is not None and self.critic.calls < self.level.critic_calls:
+      try:
+        unmet = await self.critic.review(self.session.instruction, report, self.constraints, answer)
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        await self.session.log(f"pele: critic skipped ({type(exc).__name__})")
+        return None
+      if unmet:
+        await self.session.log(f"pele: critic listed {len(unmet)} unmet asks")
+        return ("A reviewer with fresh eyes says these asks are not shown as done:\n"
+                + "\n".join(f"- {u}" for u in unmet)
+                + "\nDo the ones that are real; ignore any that are wrong. Then answer again.")
+    return None
+
+
+PELE_TOOLS_SPEC = [
+    ("pele_declare_deliverables",
+     "Declare every deliverable the task asks for (replaces the harness's guess). Each item: {path, kind:"
+     " file|folder|action, sheet?, must_contain?, action?}.",
+     ["deliverables"],
+     {"deliverables": {"type": "array", "items": {"type": "object"}}}),
+    ("pele_constraint",
+     "Register or update one task limit: id, quantity, comparator (<=,<,>=,>,==), limit, unit, hard,"
+     " source_quote (the task's words), value (the design's current value), tolerance.",
+     ["id"],
+     {"id": {"type": "string"}, "quantity": {"type": "string"}, "comparator": {"type": "string"},
+      "limit": {"type": "number"}, "unit": {"type": "string"}, "hard": {"type": "boolean"},
+      "source_quote": {"type": "string"}, "value": {"type": "number"}, "tolerance": {"type": "number"}}),
+    ("pele_check",
+     "Run a deterministic checker. name: one of " + ", ".join(sorted(CHECKERS)) + "; args: its inputs.",
+     ["name", "args"],
+     {"name": {"type": "string"}, "args": {"type": "object"}}),
+    ("pele_gate_status",
+     "Reopen every declared deliverable and check every hard limit now.", [], {}),
+    ("pele_record_action",
+     "Record an app action deliverable as done, with evidence: exact text from the tool result (e.g. a record id).",
+     ["action", "evidence"],
+     {"action": {"type": "string"}, "evidence": {"type": "string"}}),
+]
+
+
+def pele_tools() -> list[dict[str, Any]]:
+  return [
+      {"type": "function", "function": {
+          "name": name, "description": desc,
+          "parameters": {"type": "object", "properties": props, "required": req}}}
+      for name, desc, req, props in PELE_TOOLS_SPEC
+  ]
+
+
+# ------------------------------------------------------------- agent wiring
+
+
+def build_agent(session: Any, level: BudgetLevel | None = None):
+  """Returns an agent_core.Agent subclass instance wired to a Harness."""
+  import agent_core  # pylint: disable=import-outside-toplevel
+
+  class PeleAgent(agent_core.Agent):
+    """The base tool loop plus the harness hooks."""
+
+    def __init__(self, session):
+      super().__init__(session)
+      self.tools += pele_tools()
+      self.system_extra = PELE_PROMPT
+      lvl = level or budget_level()
+      critic = Critic(self._critic_ask) if lvl.critic_calls else None
+      self.harness = Harness(session, lvl, critic)
+
+    async def _critic_ask(self, messages):
+      fresh = agent_core.Agent(self.session)
+      fresh.messages = messages
+      fresh.finish_margin = self.finish_margin
+      left = self.session.time_left()
+      reserve = None if left is None else max(self.finish_margin, left - 900)
+      reply = await fresh.complete(tool_choice="none", reserve=reserve, head="")
+      return agent_core.visible(reply.text)
+
+    async def run_tool(self, name, args):
+      handled = await self.harness.handle_tool(name, args)
+      if handled is not None:
+        await self.session.log(f"{name} {json.dumps(args)[:200]}")
+        return handled
+      result = await super().run_tool(name, args)
+      if name in ("write_file", "edit_file", "bash", "mcp_call") or name in self.mcp:
+        self.harness.dirty = True
+      if name == "mcp_call" or name in self.mcp:
+        self.harness.gate.note_tool_output(result)
+      return result
+
+    async def after_tools(self):
+      return await self.harness.after_tools()
+
+    async def before_finish(self, answer):
+      return await self.harness.before_finish(answer, self.finish_margin + 120)
+
+  return PeleAgent(session)
+
+
+async def solve(session: Any) -> str:
+  """Runs one task; returns the final message (the taskbridge handler)."""
+  level = budget_level()
+  print(f"pele-harness: workdir {session.workdir}, level {level.name},"
+        f" model {os.environ.get('MODEL_NAME', '')}", file=sys.stderr)
+  agent = build_agent(session, level)
+  try:
+    return await agent.run()
+  finally:
+    try:
+      await session.log("pele: artifact log " + json.dumps(agent.harness.log.summary()))
+    except Exception:  # pylint: disable=broad-exception-caught
+      pass

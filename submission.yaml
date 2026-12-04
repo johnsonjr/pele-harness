@@ -18,5 +18,9 @@ install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py
-# B0 baseline: unmodified custom-openai loop on the default model (Opus 5.5, pending B01 model-list check).
-# COMPACT_AT_TOKENS left at the sample default (150000) until the Opus 5.5 context window is confirmed.
+# model_api is static: the kit allows no ${...} expansion here (kit/spec.py). To switch models, edit this line;
+# the code reads MODEL_NAME / MODEL_BASE_URL / MODEL_API_KEY injected by the kit, so no code change is needed.
+# Model choice provisional until the 8-vs-11 model list question is settled (docs/models.md lists eleven).
+# COMPACT_AT_TOKENS is left at the sample default (150000) until the Opus 5.5 context window is confirmed.
+env:
+  PELE_BUDGET_LEVEL: "L1"   # L0 | L1 | L2, see harness.py BUDGET_LEVELS

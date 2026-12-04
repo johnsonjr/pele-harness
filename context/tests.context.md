@@ -1,0 +1,80 @@
+# tests/: reference context
+
+## Purpose and role
+Offline unit tests for the harness logic. They make no network calls, need no Docker and no model, and cost nothing. Run them with:
+
+```bash
+cd /workspace/pele-entry && .venv/bin/python -m pytest -q tests
+```
+
+Result on Dec 3 (observed): 25 passed.
+
+| File | Covers |
+|---|---|
+| `conftest.py` | `FakeSession`: an in-memory file map with `read_result`, `read_file`, `write_file`, `exec` (answers `find ... -size +0` for folder checks), `log`, `usage` and `time_left`. `make_xlsx()` builds a minimal xlsx with inline-string cells. |
+| `test_phases.py` | Phase boundaries for 21600 s; the 300 s P0 cap; a short task (600 s) skipping P1; the untimed case; `advance` reporting once; budget-level parsing. |
+| `test_gate.py` | Output-vs-input path extraction; xlsx sheet populated, missing or empty; broken json, csv, pdf, py, md and ifc files; docx `must_contain`; gate checks of files, folders and actions with evidence; history kept; constraint verdicts, blocking and errors; `ArtifactLog` timings. |
+| `test_checkers.py` | Voltage drop 1ph and 3ph against hand formulas; pump affinity; simply supported beam with a UDL; present worth; sum; unit conversion; error paths. |
+| `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
+| `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. |
+
+## Contracts
+- Tests import `harness` through the path that `conftest.py` sets up. `test_agent_loop.py` needs `openai` installed, because `agent_core` imports it.
+- Under the pytest default, async code runs through `asyncio.run`, with no plugin.
+
+## Invariants
+- Tests never read dev-set graders, reference files or `artifacts/` (fair play).
+- The expected checker values are computed from the formula in the test, not from task data.
+
+## Open TODOs
+- B09: add a request linter (no `temperature`/`top_p`/`top_k`/`budget_tokens`; the model equals `MODEL_NAME`) and a mock-evaluator end-to-end test that answers `exec` and `read_file`.
+- B16: chaos proxy tests (429/5xx/stream cuts) and a scoped-model proxy.
+
+## Source docs
+- `/workspace/pele-evidence/ci/` (protocol tests and `mock_eval.py`)
+- `docs/protocol.md`
+
+## Competition rules that bind this file
+
+Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/workspace/pele-comp/repos/ple`) and the Kaggle competition page. Labels: (official) means it is in those sources; (ours) means it is a project decision.
+
+- **Required files (official).** Each entry is one commit holding these files:
+  - `submission.yaml`;
+  - the harness: our `serve.py`, `harness.py` and modules;
+  - an Apache-2.0 or MIT license;
+  - `artifacts/`, exported by `eval/run.py` from this exact harness and its declared `model_api`.
+
+  It must pass `kit check` and `kit artifacts`. See `docs/rules.md` and `kit/README.md`.
+- **Models (official).** `model_api` must be one of the 11 `google-cloud/<id>` models in `docs/models.md`:
+  - gemini-4-argon, gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen
+  - gemini-3.8-flash, gemini-3.1-pro-preview
+  - claude-opus-5-5
+  - gpt-oss-120b, glm-5.2, gemma-4-26b, llama-4-maverick
+
+  Open conflict: one line of the Kaggle Overview says "8 official" models, and JJ has not resolved it yet. The harness must call only the declared model. In evaluation, a call to another model gets a 403.
+- **No API keys (official).** The entry holds no keys and no `.env` files. `kit check` scans for them.
+  - The model's URL and key arrive as environment variables: `MODEL_NAME`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`.
+  - Claude and Gemini models also get `ANTHROPIC_*` or `GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_KEY`.
+- **Egress (official).** The only allowed host is the model endpoint, reached through the kit's egress proxy. No web search and no external APIs.
+  - The proxy closes a connection after 30 minutes idle, so stream model calls.
+  - The protocol's `http` request reaches only the task's `mcp_servers` URLs.
+- **Timeouts and resources (official).**
+  - Agent time: `agent_timeout_sec` is 21600 (6 h) per task.
+  - Commands: `exec` defaults to 120 s and is capped at `exec_timeout_sec` (600 s); a timeout returns exit code 124.
+  - The server must accept the WebSocket within 120 s.
+  - After `cancel`, the evaluator closes the socket 10 s later.
+  - Install runs within 30 minutes.
+  - The serve container has 2 CPU, 4 GB, 512 processes, 1 GB `/tmp` and 1 GB `$HOME`.
+  - `/opt/harness` is read-only at run time.
+- **Artifacts (official).** `artifacts/` is at most 512 MiB and 10,000 files, with no Git LFS and no symlinks. The repo, including `.git` history, is at most 1 GiB. See `docs/artifacts.md`.
+- **Fair play (official).**
+  - Do not detect specific tasks or hard-code answers.
+  - Never read graders, reference files or our own `artifacts/`.
+  - Do not log, store or share test-task prompts or files.
+  - A `400` from the model counts as a harness failure.
+- **Tree hash (official, `kit/artifacts.py`).** The export manifest hashes the harness files. Only README, LICENSE and CHANGELOG basenames (`DOCS_RE`) are exempt. `context/*.md` and `AGENTS.md` are therefore hashed too, so freeze them with the harness (B25, Dec 27, ours).
+- **Project rules (ours).**
+  - No paid runs until JJ sets a budget cap (B02).
+  - JJ alone registers, submits or publishes.
+  - Never handle Kaggle or cloud credentials.
+  - Never invent numbers: label each one official, observed, second-hand or assumed.
