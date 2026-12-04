@@ -9,7 +9,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 4. `async before_finish(answer) -> str | None`, called when the model answers with visible text and no tool call. A returned string is appended as a user message and the loop continues.
 5. The `__main__` block was removed; `serve.py` is the entry point now.
 
-With the default hooks, behavior is identical to the sample. Check with `git diff 131647c -- serve.py agent_core.py`, or `git show --stat HEAD`.
+With the default hooks, behavior is identical to the sample. (Dec 4: a 4th hook, `put_file(path, data, append)`, is used by `write_file` and `edit_file`; its default is `session.write_file`.) Check with `git diff 131647c -- serve.py agent_core.py`, or `git show --stat HEAD`.
 
 ## Interfaces and contracts (unchanged sample behavior)
 - **Environment.**

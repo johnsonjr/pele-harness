@@ -10,7 +10,7 @@ The run phase is still Research, and **no gates have been recorded**. Gates are 
 ## Shape (top-level keys)
 - `goal`: "Prize".
 - `pitch`: has `problem`, `appetite_hours` (390), `solution`, `rabbit_holes` and `no_gos`.
-- `money_cap_usd`: 0 (PROVISIONAL, meaning no paid run). JJ sets the real cap in B02.
+- `money_cap_usd`: 500 in the live run file (JJ set it Dec 4, 2026, 2:42 PM ET; the VM is not included). This snapshot in `context/plan/PLAN.json` still shows 0 (the Dec 3 state). Spend is logged in `pele-evidence/ledger.csv` and guarded by `pele-evidence/tools/spend_guard.py` (warn $400, stop $500).
 - `money_cap_note`: says the lean-plan estimate, $2128 to $3569, is assumed.
 - `secrets_rule`: true.
 - `draft_submission_created`: true. Only local writeup drafts exist; there is no Kaggle draft.
@@ -33,7 +33,7 @@ The run phase is still Research, and **no gates have been recorded**. Gates are 
 |---|---|---|---|---|
 | B06 | Must | Dec 7 | Private entry repo, fork custom-openai, LICENSE, harness.py | Local repo only (`/workspace/pele-entry`). No GitHub repo, pending JJ's approval. |
 | B09 | Should | Dec 3–12 | CI: unit tests, mock evaluator, request linter, kit validate/check | Unit tests and mock evaluator done. The linter is not built. `kit check` is blocked on Docker. |
-| B11 | Must | Dec 3–12 | Phase controller, probe, deliverable list, completion gate, finalizer, atomic writes | Done in `harness.py`, except atomic writes. |
+| B11 | Must | Dec 3–12 | Phase controller, probe, deliverable list, completion gate, finalizer, atomic writes | Done in `harness.py` (atomic writes added Dec 4: `atomic_write_container`, `atomic_write_local`). Not yet proven against the real evaluator. |
 | B12 | Should | Dec 3–12 | Model client: stream, deadline-aware retry, compaction, no unchanged 400 | Inherited from the sample (`agent_core.py`). The proof in CI is pending (B16). |
 | B14 | Must | Dec 13–18 | Constraint register + verifier layers 1, 2, 4 + fix-first loop | Register, gate and fix loop are done. Re-deriving values from the files is pending. |
 | B15 | Should | Dec 13–18 | First electrical and mechanical checkers | 8 checkers done. More breadth is pending. |

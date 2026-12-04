@@ -69,7 +69,8 @@ Covered by `tests/test_phases.py`, `test_gate.py`, `test_checkers.py`, `test_hoo
 - **Budget levels.** L0/L1/L2 are unmeasured. Tune them after the B22 ablation (paid, needs the B02 cap).
 - **Critic.** Its prompt and its effect on score are unmeasured, and it costs one model call per use.
 - **Extraction recall.** Unmeasured on real tasks. Measure on the dev set (B10/B19, paid).
-- **Atomic writes (B11).** Not implemented. The base loop writes with `write_file` directly.
+- **Atomic writes (B11).** Done Dec 4. `PeleAgent.put_file` (new hook in `agent_core.py`) calls `atomic_write_container`: writes `<path>.pele-tmp`, then `sync -f` and `mv -f` through `exec`; keeps the old mode; plain write for appends, symlinks or a failed swap; `PELE_ATOMIC_WRITES=0` disables it. `atomic_write_local` and `ArtifactLog.save` are for local files (unused in production). Not yet proven with the real evaluator.
+- **Fixes Dec 4 (F-13, F-15, F-24).** `run_checker` rejects non-dict args; `PeleAgent.run_tool` turns any exception into an `error:` result but re-raises `taskbridge.Cancelled`; units are case-sensitive (`mW` is not `MW`; `mw`, `mpa`, `mv`, `ma` are refused as ambiguous); `CompletionGate.observe` catches errors per deliverable; `declare` validates paths with `path_problem`. Line numbers quoted elsewhere in this file are from Dec 3 and have shifted.
 
 ## Source docs
 - `/workspace/pele-comp/repos/ple/docs/protocol.md`

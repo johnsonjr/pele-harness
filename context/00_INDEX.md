@@ -21,13 +21,13 @@ Graders read the files on disk, so a missing file or a broken hard limit is the 
 |---|---|---|
 | `serve.py` | `serve.py.context.md` | Thin entry point: `taskbridge.run(harness.solve)` |
 | `harness.py` | `harness.py.context.md` | All PELE logic: phases, gate, constraints, checkers, critic, log, budget |
-| `agent_core.py` | `agent_core.py.context.md` | The organizers' custom-openai loop and model client, plus 3 hooks (B0 baseline) |
+| `agent_core.py` | `agent_core.py.context.md` | The organizers' custom-openai loop and model client, plus 4 hooks: after_tools, before_finish, system_extra, put_file (default = B0 baseline) |
 | `taskbridge.py` | `taskbridge.py.context.md` | The organizers' protocol library. Do not edit. |
 | `submission.yaml` | `submission.yaml.context.md` | Entry spec: model, install, serve, `PELE_BUDGET_LEVEL` |
 | `requirements.txt` | `requirements.txt.context.md` | `openai==3.26.1`, `websockets==15.0.1`. `requirements-dev.txt` holds pytest. |
 | `LICENSE` | `LICENSE.context.md` | Apache-2.0 |
 | `README.md` | `README.md.context.md` | Human overview (exempt from the tree hash) |
-| `tests/` | `tests.context.md` | 25 original + 232 hardness tests (offline); `scripts/test.sh`, `pyproject.toml` |
+| `tests/` | `tests.context.md` | 25 original + 395 hardness, atomic-write and client tests (offline); `scripts/test.sh`, `pyproject.toml` |
 | `context/plan/PLAN.json` | `PLAN.json.context.md` | 35 bolts, dates, kill thresholds (snapshot) |
 | `context/plan/EVAL_PLAN.md` | `EVAL_PLAN.md.context.md` | E1–E14 pre-registered thresholds (snapshot) |
 | `context/plan/DEMO_STORY.md` | `DEMO_STORY.md.context.md` | Writeup storyboard (snapshot) |
@@ -43,7 +43,7 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 ```
 
 ## Status (Dec 3, 2026, observed)
-- **Unit tests:** `scripts/test.sh` gives 257 tests: 213 passed and 44 strict xfail (25 known findings in `tests/hardness/FINDINGS.md`). The original 25 all pass.
+- **Unit tests:** `scripts/test.sh` gives 420 tests (Dec 4): 380 passed and 40 strict xfail (22 open findings in `tests/hardness/FINDINGS.md`; F-13, F-15 and F-24 are fixed). The original 25 all pass.
 - **Protocol tests:** the taskbridge protocol tests in `/workspace/pele-evidence/ci` give 4/4 PASS.
 - **Offline smoke:** `serve.py` against `mock_eval.py` with the model unreachable returns `done` in about 40 s on a 60 s budget.
 - **`kit validate`:** ok.

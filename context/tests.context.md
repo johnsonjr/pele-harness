@@ -27,7 +27,7 @@ Result on Dec 3 (observed): 25 passed.
 - **Tools.** pytest, Hypothesis (profiles `dev`/`ci` via `HYPOTHESIS_PROFILE`), pytest-asyncio (`asyncio_mode=auto`), pytest-cov (branch), pytest-timeout (60 s) and mutmut. Config is in `pyproject.toml`; pins are in `requirements-dev.txt`.
 - **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
 - **Result, Dec 3 (observed).**
-  - 257 tests: 213 passed, 44 strict xfail (the findings), 0 failed. The original 25 all pass.
+  - Dec 4: 420 tests: 380 passed, 40 strict xfail (the 22 open findings), 0 failed. The original 25 all pass. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests) and `test_h8_client.py` (B12 fault injection of `Agent.complete`, 29 tests).
   - 3 flake runs gave identical outcomes.
   - `harness.py` coverage: 94% lines, 88% branches.
   - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
