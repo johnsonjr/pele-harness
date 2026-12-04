@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -83,6 +84,9 @@ class MiniEvaluator:
           res = {"ok": False, "error": f"{msg['path']}: No such file or directory"}
       elif kind == "exec":
         assert msg.get("command")
+        mv = re.search(r"mv -f '([^']*)' '([^']*)'$", msg["command"])
+        if mv and mv.group(1) in self.files:  # the atomic-write swap
+          self.files[mv.group(2)] = self.files.pop(mv.group(1))
         res = {"ok": True, "exit_code": 0, "output": "0\n", "truncated": False, "timed_out": False}
       else:
         res = {"ok": False, "error": f"unknown type {kind}"}

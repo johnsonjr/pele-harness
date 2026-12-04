@@ -836,6 +836,14 @@ class Agent:
     """
     return None
 
+  async def put_file(self, path: str, data: bytes | str, append: bool = False) -> int:
+    """pele-harness hook: writes a file in the task container.
+
+    Returns:
+      The resulting file size. The default is the sample's plain write.
+    """
+    return await self.session.write_file(path, data, append=append)
+
   async def before_finish(self, answer: str) -> str | None:
     """pele-harness hook: runs when the model answers without a tool call.
 
@@ -1652,9 +1660,7 @@ class Agent:
     Returns:
       Confirmation string with the resulting file size in bytes.
     """
-    size = await self.session.write_file(
-        self.path(path), content, append=bool(append)
-    )
+    size = await self.put_file(self.path(path), content, append=bool(append))
     return f"{path} now holds {size} bytes"
 
   async def edit_file(
@@ -1681,7 +1687,7 @@ class Agent:
           f"error: old_text occurs {count} times in {path}; add context to make"
           " it unique, or set replace_all"
       )
-    await self.session.write_file(
+    await self.put_file(
         self.path(path),
         text.replace(old_text, new_text, -1 if replace_all else 1),
     )

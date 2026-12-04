@@ -678,6 +678,10 @@ class ArtifactLog:
       self.first_all_ok = now
     return new
 
+  def save(self, path: str) -> None:
+    """Writes the summary as JSON, atomically (a reader never sees a partial log)."""
+    atomic_write_local(path, json.dumps(self.summary(), indent=2, sort_keys=True))
+
   def summary(self) -> dict[str, Any]:
     return {
         "first_ok_sec": {p: round(t, 1) for p, t in self.first_ok.items()},
@@ -763,6 +767,77 @@ class CompletionGate:
 
 def _quote(path: str) -> str:
   return "'" + path.replace("'", "'\\''") + "'"
+
+
+# ------------------------------------------------------------ atomic writes
+
+TMP_SUFFIX = ".pele-tmp"
+
+
+def atomic_write_local(path: str, data: bytes | str) -> None:
+  """Writes a local file so a reader sees the old or the new content, never a part.
+
+  Temp file in the same directory, flush + fsync, os.replace, then fsync of the
+  directory. The temp file is removed if anything fails.
+  """
+  raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+  directory = os.path.dirname(os.path.abspath(path))
+  tmp = os.path.join(directory, f".{os.path.basename(path)}.{os.getpid()}{TMP_SUFFIX}")
+  try:
+    with open(tmp, "wb") as fh:
+      fh.write(raw)
+      fh.flush()
+      os.fsync(fh.fileno())
+    os.replace(tmp, path)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
+  try:
+    dir_fd = os.open(directory, os.O_RDONLY)
+    try:
+      os.fsync(dir_fd)
+    finally:
+      os.close(dir_fd)
+  except OSError:
+    pass  # directory fsync is not supported everywhere; the data is already durable
+
+
+async def atomic_write_container(session: Any, path: str, data: bytes | str,
+                                 append: bool = False) -> int:
+  """Writes `path` in the task container through a temp file and an atomic mv.
+
+  The data goes to `<path>.pele-tmp` in the same directory, is synced, and then
+  replaces the target with `mv -f`, so a kill at cancel leaves the previous good
+  file, not a truncated one. Appends, symlink targets and any failure of the
+  swap fall back to a plain write (the old behaviour).
+  """
+  if append or os.environ.get("PELE_ATOMIC_WRITES", "1") == "0":
+    return await session.write_file(path, data, append=append)
+  tmp = path + TMP_SUFFIX
+  size = await session.write_file(tmp, data)
+  q_tmp, q_path = _quote(tmp), _quote(path)
+  swap = (f'if [ -L {q_path} ]; then exit 3; fi; (sync -f {q_tmp} 2>/dev/null || sync); '
+          f'if [ -e {q_path} ]; then chmod --reference={q_path} {q_tmp} 2>/dev/null; fi; '
+          f'mv -f {q_tmp} {q_path}')
+  try:
+    result = await session.exec(swap, timeout_sec=60)
+    if result.get("exit_code") == 0:
+      return size
+  except _cancelled():
+    raise
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
+  size = await session.write_file(path, data)  # fallback: plain write
+  try:
+    await session.exec(f"rm -f {q_tmp}", timeout_sec=30)
+  except _cancelled():
+    raise
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
+  return size
 
 
 # --------------------------------------------------------------------- critic
@@ -1049,6 +1124,9 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       if name == "mcp_call" or name in self.mcp:
         self.harness.gate.note_tool_output(result)
       return result
+
+    async def put_file(self, path, data, append=False):
+      return await atomic_write_container(self.session, path, data, append)
 
     async def after_tools(self):
       return await self.harness.after_tools()

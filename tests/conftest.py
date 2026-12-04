@@ -3,6 +3,7 @@
 import base64
 import io
 import os
+import re
 import sys
 import zipfile
 
@@ -42,6 +43,9 @@ class FakeSession:
 
   async def exec(self, command, timeout_sec=120):
     self.execs.append(command)
+    mv = re.search(r"mv -f '([^']*)' '([^']*)'$", command)
+    if mv and mv.group(1) in self.files:  # the atomic-write swap
+      self.files[mv.group(2)] = self.files.pop(mv.group(1))
     if command.startswith("find "):
       folder = command.split("'")[1].rstrip("/") + "/"
       n = sum(1 for p, d in self.files.items() if p.startswith(folder) and d)
