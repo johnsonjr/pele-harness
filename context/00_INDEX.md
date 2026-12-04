@@ -27,7 +27,7 @@ Graders read the files on disk, so a missing file or a broken hard limit is the 
 | `requirements.txt` | `requirements.txt.context.md` | `openai==3.26.1`, `websockets==15.0.1`. `requirements-dev.txt` holds pytest. |
 | `LICENSE` | `LICENSE.context.md` | Apache-2.0 |
 | `README.md` | `README.md.context.md` | Human overview (exempt from the tree hash) |
-| `tests/` | `tests.context.md` | 25 offline tests: fake session, scripted model |
+| `tests/` | `tests.context.md` | 25 original + 232 hardness tests (offline); `scripts/test.sh`, `pyproject.toml` |
 | `context/plan/PLAN.json` | `PLAN.json.context.md` | 35 bolts, dates, kill thresholds (snapshot) |
 | `context/plan/EVAL_PLAN.md` | `EVAL_PLAN.md.context.md` | E1–E14 pre-registered thresholds (snapshot) |
 | `context/plan/DEMO_STORY.md` | `DEMO_STORY.md.context.md` | Writeup storyboard (snapshot) |
@@ -43,7 +43,7 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 ```
 
 ## Status (Dec 3, 2026, observed)
-- **Unit tests:** `.venv/bin/python -m pytest -q tests` gives 25 passed.
+- **Unit tests:** `scripts/test.sh` gives 257 tests: 213 passed and 44 strict xfail (25 known findings in `tests/hardness/FINDINGS.md`). The original 25 all pass.
 - **Protocol tests:** the taskbridge protocol tests in `/workspace/pele-evidence/ci` give 4/4 PASS.
 - **Offline smoke:** `serve.py` against `mock_eval.py` with the model unreachable returns `done` in about 40 s on a 60 s budget.
 - **`kit validate`:** ok.

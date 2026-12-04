@@ -1,0 +1,104 @@
+# Hardness findings: pele-harness
+
+Run Dec 3, 2026, about 8:30 PM ET (America/Toronto), on the box, against the harness at commit cafe5ea. The harness code was not changed. Every finding below is a strict `xfail` test: it shows as XFAIL while the defect exists, and turns into a failing XPASS once someone fixes the code, which forces the marker to be removed.
+
+## Summary of the run (observed)
+| Suite | Tests | Passed | Failed | XFAIL (findings) | Errors |
+|---|---|---|---|---|---|
+| Original (`tests/test_*.py`) | 25 | 25 | 0 | 0 | 0 |
+| New, area 1: completion gate (`test_h1_gate.py`) | 54 | 38 | 0 | 16 | 0 |
+| New, area 2: formula checks (`test_h2_checkers.py`) | 75 | 57 | 0 | 18 | 0 |
+| New, area 3: phases and time budget (`test_h3_phases.py`) | 31 | 28 | 0 | 3 | 0 |
+| New, area 4: critic (`test_h4_critic.py`) | 23 | 18 | 0 | 5 | 0 |
+| New, area 5: WebSocket protocol (`test_h5_protocol.py`) | 21 | 20 | 0 | 1 | 0 |
+| New, area 6: submission.yaml (`test_h6_submission.py`) | 28 | 27 | 0 | 1 | 0 |
+| **Total** | **257** | **213** | **0** | **44** | **0** |
+
+The 44 XFAIL cases map to 25 distinct findings (F-01 to F-25); several findings have more than one parametrized case.
+
+**Reliability.** `scripts/test.sh --flake 3` ran with the `ci` Hypothesis profile (300 examples, random seeds). The outcomes were identical across all 3 runs (213 passed, 44 xfailed each time), with no flakes. Wall time was about 14 s for all 3 runs.
+
+**Coverage** (`scripts/test.sh`: pytest-cov, branch on, full suite):
+| File | Lines | Branches | Note |
+|---|---|---|---|
+| `harness.py` | 531/565 (94%) | 184/208 (88%) | The original 25 tests alone gave 509/565 lines and 165/208 branches. |
+| `agent_core.py` | 198/608 (33%) | 27/238 (11%) | The model client (streaming, retries, remedy, compaction) is not exercised offline. |
+| `taskbridge.py` | 226/555 (41%) | 39/178 (22%) | Relay, MCP client and run_process are unused by our entry. |
+| `serve.py` | n/a | n/a | 4 statements, run only as a subprocess (`test_real_serve_py_subprocess_speaks_protocol`, `test_filled_serve_command_listens_on_port`). Not measured in-process. |
+| **Total (the 3 measured files)** | 955/1728 | 250/624 | coverage.py combined 51% |
+
+**Mutation** (mutmut 3.10, `harness.py` limited to the checkers, `inspect_bytes`, `_contains`, `CompletionGate`, `Constraint.verdict`, `run_checker` and `_num`): 1,036 mutants, of which **695 were killed and 341 survived, a 67.1% score**. mutmut also reports 971 "checked" outside the selected functions.
+
+| Function | Score | Function | Score |
+|---|---|---|---|
+| `check_beam_ss_udl` | 98% | `check_unit_convert` | 82% |
+| `check_pump_affinity` | 97% | `check_present_worth` | 81% |
+| `check_compare` | 96% | `CompletionGate.observe` | 66% |
+| `check_voltage_drop_1ph` | 92% | `CompletionGate.note_tool_output` | 60% |
+| `check_sum` | 91% | `_contains` | 55% |
+| `run_checker`, `Constraint.verdict` | 88% | **`inspect_bytes`** | **45%** |
+| `check_voltage_drop_3ph` | 84% | | |
+
+**Docker.** Unavailable: `which docker` finds nothing and `docker` is "command not found", so `kit check` still stops at `build`.
+
+## Weak areas (ranked)
+1. **Gate content inspection (area 1).** It checks only that the format is valid, never that the content means anything. Placeholder text, NUL bytes, header-only sheets, header-only PDFs, files over 10 MB, symlinks and stale files all pass. `inspect_bytes` also has the lowest mutation score, 45%: its tests assert `not o.ok`, so the wrong `ok=None` survives, and its `detail`/`size` outputs are barely asserted.
+2. **Checker input validation (area 2).** NaN/inf leak into the JSON, strings are iterated as sequences, `mW` is read as `MW`, physically impossible inputs are accepted, and `voltage_drop_1ph` cannot reproduce B-01 (it has no pf/X terms). One input shape crashes the agent loop (F-13).
+3. **Robustness of the critic parse (area 4).** It fails open: prose braces, two JSON objects or an empty reply all mean "nothing unmet", with no log line.
+4. **Exceptions in hooks (areas 2 and 5).** `run_tool`/`before_finish` let `AttributeError` (F-13) and `TaskError` (F-24) escape and end the run.
+5. Phases, protocol and the start command are solid. Only edge cases failed: F-20, F-21 and F-25.
+
+## Findings
+Severity: **H** = can end a task or silently corrupt a result; **M** = wrong verdict in plausible cases; **L** = hygiene.
+
+| ID | Sev | File / function | Input | Expected | Actual | Suggested fix |
+|---|---|---|---|---|---|---|
+| F-01 | M | `harness.py` `CompletionGate.observe` | A deliverable `a.json` that is a symlink to a valid file | FAIL or warn. `docs/artifacts.md` forbids symlinks in `artifacts/`; how `eval/run.py` exports a symlinked deliverable is **unverified** | OK | Run `exec("test -L path")`, or `stat -c %F` in a single batched exec, and fail with "is a symlink: write a real file". |
+| F-02 | M | `inspect_bytes` | `a.xlsx` of 11,000,000 zero bytes (`truncated=True`) | FAIL (not a zip) | OK, "too large to inspect fully" | For truncated reads, still check magic bytes on the head (`PK\x03\x04` for xlsx/docx/pptx/zip, `%PDF-`, PNG/JPEG), and verify zips in the container with `exec python3 -c "import zipfile; zipfile.ZipFile(p).testzip()"`. |
+| F-03 | M | `inspect_bytes` / `_contains` | `TODO`, `TBD`, `Lorem ipsum…`, `[placeholder]`, `{"result": null}`, CSV row `TBD,TBD` | FAIL "placeholder content" | OK (6 cases) | Add a placeholder detector: the whole content (or every data cell) matches `^(todo|tbd|tba|n/?a|lorem ipsum.*|\[?placeholder\]?|null|none|-)$`, case-insensitive. JSON whose leaf values are all null or empty fails. |
+| F-04 | L | `inspect_bytes` | `r.md` = 64 NUL bytes | FAIL | OK (`data.strip()` keeps NULs) | Treat text with NUL, or with a share of non-printable characters above a threshold, as binary or garbage. |
+| F-05 | L | `inspect_bytes` (pdf) | `b"%PDF-"` only | FAIL | OK | Also require `%%EOF` within the last 1 KB and at least one `obj`. |
+| F-06 | M | `Harness.run_gate` / `CompletionGate` | `out/a.json` with an mtime 24 h before the harness started | FAIL or warn "not written during this task" | OK | Record the task start time, `stat -c %Y` each deliverable (one exec), and flag files older than the start, which may be template or input copies. |
+| F-07 | M | `check_voltage_drop_1ph` | B-01 (193 ft, 13.4 A, R 0.764, X 0.0477, pf 0.98, 208 V) | drop_v 3.9218 (the public value; 2·L·I·(R·pf + X·sinφ)) | No pf/X parameters: 2·I·L·R = 3.9517 V | Add optional `power_factor` and `x_ohm_per_km` terms as in `voltage_drop_3ph` (default pf 1, X 0, which keeps the current results). |
+| F-08 | L | `inspect_bytes` (xlsx) | Sheet `Schedule` containing only the header row `circuit, vd_pct` | FAIL "no data row" (the design says "a populated row") | OK | Count rows with at least one populated cell and require 2 or more when a `sheet` is declared, or add a `min_rows` field to the deliverable. |
+| F-09 | M | `CompletionGate.observe` (action) | `evidence="1"`, tool output `{"error": "permission denied", "code": 401}` | FAIL | OK (substring match) | Require evidence of at least 4 characters that matches a whole token (`re.search(rf"(?<![\w-]){re.escape(ev)}(?![\w-])")`), and ignore outputs that look like errors (`"error"` key, `isError: true`). |
+| F-10 | M | `extract_deliverables` | `Do not write to /app/input.csv; write results to /app/out.json.` | `["/app/out.json"]` | `["/app/input.csv", "/app/out.json"]` | Skip a path when the preceding clause (about 40 characters) holds a negation (`do not`, `don't`, `never`, `must not`, `without`). |
+| F-11 | L | `extract_deliverables` | ``Save the report as `my report.md`.`` | `["/app/my report.md"]` | `["/app/report.md"]` (a wrong path, which would make the gate FAIL wrongly) | Extract backtick- or quote-delimited spans first, then fall back to `PATH_RE`. |
+| F-12 | L | `extract_deliverables` | `Write output to ./out/a.json.` | `["/app/out/a.json"]` | `[]` | Allow a leading `./` (and `../`) in `PATH_RE`. |
+| F-13 | **H** | `check_sum` → `run_checker` → `PeleAgent.run_tool` | `pele_check{"name":"sum","args":[1,2]}` | `error: ...` tool result | `AttributeError` escapes `run_checker` (it catches only ValueError, TypeError, ZeroDivisionError and OverflowError) and `PeleAgent.run_tool` → the agent loop crashes → taskbridge sends `done` or `error` early | In `run_checker`, reject a non-dict `args` up front (`if not isinstance(args, dict): return "error: args must be an object"`). In `PeleAgent.run_tool`, wrap `harness.handle_tool` in `try/except Exception` and return `error: ...`. |
+| F-14 | M | `check_voltage_drop_3ph`, `check_present_worth`, `check_sum`, `check_beam_ss_udl`, `check_compare` | `x_ohm_per_km="inf"`; `cash_flows=["nan"]`; `values=[inf]`; `w=1e300, span=1e10`; `tolerance="nan"` | `error: ...` (finite inputs and outputs only) | `NaN`/`Infinity` in the JSON (not strict JSON); a NaN tolerance makes every compare silently false | Route every numeric input through `_num`, including optional ones, lists and tolerance. In `run_checker`, call `json.dumps(result, allow_nan=False)` and return an error on `ValueError`. |
+| F-15 | **H** | `check_unit_convert` | `value=1, from="mW", to="W"` | 0.001, or an error for an ambiguous unit | 1,000,000 (`mW` lowercased to `mw`, which is the MW entry): a silent 10⁹ error | Make units case-sensitive with explicit aliases (`MW`, `mW`, `kW`, `W`, `Pa`, `kPa`, `MPa`, ...), and reject ambiguous lowercase input. |
+| F-16 | L | `check_voltage_drop_1ph`, `check_unit_convert`, `check_pump_affinity` | current −10 A; length −50 m; −500 °C; speed −1450; `current_a=True` | `error: ...` | Computed silently (a negative drop, a temperature below absolute zero, ratio −1, True read as 1) | Add domain checks: current, length, voltage, R, speeds, span, E and I must be > 0 (or ≥ 0 where 0 makes sense); temperatures ≥ 0 K; reject `bool` in `_num`. |
+| F-17 | M | `ConstraintRegister.upsert` | `hard: "false"` | `hard=False` | `hard=True` (`bool("false")`) | Parse it strictly: accept `True`/`False` or the strings `"true"`/`"false"` only, otherwise return an error. |
+| F-18 | L | `check_present_worth`, `check_sum` | `cash_flows="123"`, `values="12"` | `error: ...` | Iterated as digits: [1, 2, 3] and [1, 2] | Require a `list` or `tuple`: `if not isinstance(x, (list, tuple)): raise ValueError`. |
+| F-19 | M | `check_sum` | `{"limit": 5}` (no values) | `error: values must be a non-empty list` | `{"sum": 0, "count": 0, "ok": true, ...}`, so an empty cumulative check passes | Raise `ValueError` when `values` is missing or empty, as `present_worth` already does. |
+| F-20 | L | `PhaseController.__init__` | `PhaseController(0)` and `PhaseController(-5)` | P5 finalize (no time left) | P2 draft (treated as untimed) | Use `self.total = None` only when `total_sec is None`, and make `phase_at` return P5 when `total <= 0`. |
+| F-21 | M | `agent_core.Agent.finish` (with the harness) | The endpoint ignores `tool_choice="none"` and returns only tool calls during finish | A non-empty final message | `""`: `final_message` was never set, so taskbridge sends `done` with an empty message, and rubric graders read the final message | In `harness.solve` (not agent_core), when the result is empty, build a fallback summary from the gate's last report (deliverable paths and their OK/FAIL status). |
+| F-22 | M | `parse_critic` | `I looked at {the schedule}. Verdict: {"unmet": ["missing report"]}`; or two JSON objects | `["missing report"]` | `[]` (the greedy `\{.*\}` match spans both braces, the JSON parse fails, and an empty list is returned) | Scan with `json.JSONDecoder().raw_decode` from each `{` and take the first dict that has an `unmet` key. |
+| F-23 | M | `Harness.before_finish` / `parse_critic` | Critic reply `""`, `I cannot review this.`, `{"unmet": "the report"}` | Logged as unparseable (and optionally retried once) | Silently treated as "nothing unmet"; no log line | Have `parse_critic` return `None` on failure; `before_finish` logs `pele: critic output unparseable` and either accepts (current policy, but logged) or spends one retry if `critic_calls` allows. |
+| F-24 | **H** | `CompletionGate.observe` → `Harness.before_finish` | `pele_declare_deliverables` with path `/app/bad\x00name.json` (also unpaired surrogates) | A gate FAIL line, and the model is sent back | `taskbridge.TaskError: read_file: the path holds a NUL byte` escapes the hook; observed in the serve log as "harness error: TaskError…", and the run ends at the last answer | Catch `taskbridge.TaskError` (and `Exception`) per deliverable in `observe`, returning `Observation(path, False, f"cannot reopen: {exc}")`. Also validate paths in `Harness.declare` (no NUL, no control characters). |
+| F-25 | L | `budget_level` | `PELE_BUDGET_LEVEL=L9` | A stderr or log line naming the bad value | Silent fallback to L1 | Print `pele-harness: unknown PELE_BUDGET_LEVEL 'L9', using L1` to stderr. |
+
+## Observations (tested, not defects)
+- **Protocol version.** A `task` with `protocol: 2` is accepted (taskbridge does not check the version). `docs/protocol.md` defines only version 1 and says nothing about rejecting others.
+- **Binary frames.** A binary frame holding the task JSON is accepted. Every frame the harness sends is a text frame, as the protocol requires.
+- **Oversize frames.** A frame over 16 MiB from the evaluator closes the connection (1009), the server keeps serving, and a mid-task oversize result ends the handler cleanly.
+- **Cancel.** With an unanswered `exec`, `cancel` gives `done` with the last visible text within the 10 s grace.
+- **Gate rounds need time.** The gate never sends the model back when `time_left < finish_margin + 120 s`. With a 60 s task budget, a premature "done" is accepted. This is by design, but it means very short tasks get no gate round.
+- **The kit accepts typo'd placeholders.** `kit/spec.py` accepts an unknown placeholder such as `{source}` (only known-but-misplaced ones fail), and `fill` leaves it literal, so the server would fail at start. Our file uses only `{src}`, and there is a guard test for that.
+- **Port handling.** With no `PORT`, the server listens on 8765, the kit's own default (`kit/protocol.py` `PORT = 8765`). An invalid `PORT` (`abc`, `-1`, `70000`) exits non-zero. The unmapped `/opt/harness/venv/bin/python` exits 127 at once instead of hanging.
+- **Startup.** `harness` imports without `openai`, `import serve` has no side effects, and `serve.py` prints `listening on $PORT` in well under the 120 s window. Observed under 1 s here.
+
+## Reviewer pass: coverage gaps
+- **Not exercised in-process:**
+  - `PeleAgent._critic_ask`, the production critic path through a fresh `agent_core.Agent` (harness.py around line 944).
+  - The MCP evidence capture in `PeleAgent.run_tool` (line 961).
+  - The `pele_constraint`/`pele_gate_status` dispatch through `handle_tool` (lines 832 and 836).
+  - The `declare` validation errors (lines 786–797).
+  - A constraint FAIL line in `GateReport.text` (line 637).
+  - The valid pptx, png and jpg branches (lines 347 and 358).
+- **No MCP server in any test.** Action deliverables are never proven end to end with a real `mcp_servers` entry and an `http` request. Next step: a stub MCP server in `MiniEvaluator`.
+- **The model client is untested offline:** streaming, retry waits, `remedy()` on a 400, compaction. That needs the B16 chaos proxy (429/5xx/stream cuts) and a request linter (no unchanged 400 resend, model = `MODEL_NAME`).
+- **Weak mutation assertions.** Tests assert `not o.ok` rather than `o.ok is False`, so `ok=None` mutants survive. `Observation.detail`/`size` are rarely asserted. Tightening them would raise `inspect_bytes` above 45%.
+- **No concurrency test** of 8 in-flight requests from the harness itself (the gate is sequential), and no test of the 20-malformed-frame limit from the harness side. Our harness never sends one in the tested paths (`test_model_path_with_nul_never_reaches_the_wire`).
+- **The 6-hour budget** is tested only through fake clocks and phase math. A real long run needs Docker and a model, so it is paid.

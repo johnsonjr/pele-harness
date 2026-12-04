@@ -1,0 +1,29 @@
+# Test configuration only (pele-harness ships no package). See tests/hardness/TEST_PLAN.md.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = "-ra --strict-markers"
+markers = [
+  "area1: completion gate reopen-and-verify",
+  "area2: engineering formula checks",
+  "area3: phase time budget",
+  "area4: critic behavior",
+  "area5: WebSocket protocol compliance",
+  "area6: submission.yaml start command",
+  "finding: demonstrates a defect listed in tests/hardness/FINDINGS.md (strict xfail)",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["harness", "agent_core", "serve", "taskbridge"]
+
+[tool.coverage.report]
+show_missing = false
+skip_covered = false
+
+[tool.mutmut]
+source_paths = ["harness.py"]
+tests_dir = ["tests/"]
+also_copy = ["agent_core.py", "taskbridge.py", "serve.py", "submission.yaml", "requirements.txt"]

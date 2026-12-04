@@ -18,6 +18,21 @@ Result on Dec 3 (observed): 25 passed.
 | `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
 | `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. |
 
+## Hardness suite (`tests/hardness/`, added Dec 3)
+- **Files.**
+  - `TEST_PLAN.md`: the frameworks, the area map and the role passes.
+  - `FINDINGS.md`: F-01 to F-25, each with its file, function, input, expected and actual result, and a fix.
+  - `_hard.py`: helpers. `FsSession` is a real temp-dir container stand-in; also `make_xlsx`, the scripted-model helpers, and a free port finder.
+  - `test_h1_gate.py` to `test_h6_submission.py`: areas 1 to 6.
+- **Tools.** pytest, Hypothesis (profiles `dev`/`ci` via `HYPOTHESIS_PROFILE`), pytest-asyncio (`asyncio_mode=auto`), pytest-cov (branch), pytest-timeout (60 s) and mutmut. Config is in `pyproject.toml`; pins are in `requirements-dev.txt`.
+- **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
+- **Result, Dec 3 (observed).**
+  - 257 tests: 213 passed, 44 strict xfail (the findings), 0 failed. The original 25 all pass.
+  - 3 flake runs gave identical outcomes.
+  - `harness.py` coverage: 94% lines, 88% branches.
+  - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
+- **Strict xfail rule.** A finding's test is `xfail(strict=True)`. When the code is fixed it turns into XPASS, which fails the run, so remove the marker in the same commit as the fix.
+
 ## Contracts
 - Tests import `harness` through the path that `conftest.py` sets up. `test_agent_loop.py` needs `openai` installed, because `agent_core` imports it.
 - Under the pytest default, async code runs through `asyncio.run`, with no plugin.

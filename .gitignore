@@ -8,3 +8,9 @@ runs/
 .pytest_cache/
 # Context pack for chat attachments; rebuilt from context/ and AGENTS.md, kept out of the harness bundle.
 context_pack.zip
+mutants/
+.coverage
+.coverage.*
+coverage.xml
+.hypothesis/
+coverage.json
