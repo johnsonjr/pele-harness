@@ -176,11 +176,47 @@ def test_backwards_clock_does_not_crash():
   assert pc.advance(10) is not None  # re-announces an earlier phase (documented, harmless)
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-21: if the endpoint ignores tool_choice=none at finish, the final message is empty")
 def test_finish_with_disobedient_model_still_has_a_final_message(tmp_path):
   s = FsSession(tmp_path, f"Write {tmp_path}/a.json.", time_left=Shrinking(400, 40))
   agent = harness.build_agent(s, harness.budget_level("L1"))
   script = [reply(calls=call(i, "write_file", path=f"{tmp_path}/a.json", content="{}")) for i in range(50)]
   scripted(agent, script, [], obey_none=False)
-  assert asyncio.run(agent.run())
+  out = asyncio.run(agent.run())
+  assert out and "written by the harness" in out and "a.json" in out
+  assert s.final_message == out  # taskbridge sends this as the done message
+
+
+def test_fallback_summary_shapes(tmp_path):  # F-21
+  s = FsSession(tmp_path, "Write nothing in particular.")
+  h = harness.Harness(s, harness.budget_level("L1"))
+  h.gate.deliverables = []
+  assert "No deliverables were declared" in h.fallback_summary()
+  h.gate.deliverables = [harness.Deliverable("/app/x.json")]
+  assert "Deliverables (not checked)" in h.fallback_summary() and "/app/x.json" in h.fallback_summary()
+  asyncio.run(h.run_gate())
+  summary = h.fallback_summary()
+  assert "last completion check" in summary and "FAIL" in summary
+  h.constraints.upsert({"id": "vd", "quantity": "drop", "comparator": "<=", "limit": 5, "value": 6})
+  assert "vd violated" in h.fallback_summary()
+
+
+@pytest.mark.parametrize("text", ["", "   \n", None])
+def test_empty_model_output_gets_the_fallback_but_real_output_is_untouched(tmp_path, text):  # F-21
+  s = FsSession(tmp_path, f"Write {tmp_path}/a.json.")
+  agent = harness.build_agent(s, harness.budget_level("L0"))
+  scripted(agent, [], [])
+
+  async def fake_super_run():
+    return text
+  import agent_core  # pylint: disable=import-outside-toplevel
+  orig = agent_core.Agent.run
+  agent_core.Agent.run = lambda self: fake_super_run()
+  try:
+    assert "written by the harness" in asyncio.run(agent.run())
+    text2 = "my real summary"
+    async def real():
+      return text2
+    agent_core.Agent.run = lambda self: real()
+    assert asyncio.run(agent.run()) == "my real summary"
+  finally:
+    agent_core.Agent.run = orig

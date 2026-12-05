@@ -109,7 +109,7 @@ def test_xlsx_only_empty_cells_fails(tmp_path):
 
 def test_unicode_paths(tmp_path):
   for rel in ("résumé.md", "電圧/報告.md", "o'brien report.md"):
-    assert observe(tmp_path, D(rel), {rel: b"# ok"}).ok, rel
+    assert observe(tmp_path, D(rel), {rel: b"# ok\nthe body"}).ok, rel
 
 
 def test_unicode_and_quote_folder(tmp_path):
@@ -179,24 +179,18 @@ def test_extractor_finds_simple_output_sentences(text):
 
 # ------------------------------------------------------ findings (strict xfail)
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-01: a deliverable that is a symlink passes the gate")
 def test_symlink_deliverable_flagged(tmp_path):
   (tmp_path / "real.json").write_bytes(b'{"a": 1}')
   os.symlink(tmp_path / "real.json", tmp_path / "a.json")
   assert not observe(tmp_path, D("a.json")).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-02: a file over 10 MB passes on size alone, whatever its format")
 def test_huge_garbage_xlsx_fails(tmp_path):
   with open(tmp_path / "a.xlsx", "wb") as fh:
     fh.truncate(11_000_000)  # sparse zeros, not a zip
   assert not observe(tmp_path, D("a.xlsx")).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-03: placeholder-only content passes the gate")
 @pytest.mark.parametrize("name,data", [
     ("r.md", b"TODO"), ("r.md", b"TBD"), ("r.md", b"Lorem ipsum dolor sit amet"),
     ("r.txt", b"[placeholder]"), ("a.json", b'{"result": null}'), ("a.csv", b"circuit,vd\nTBD,TBD\n"),
@@ -205,20 +199,14 @@ def test_placeholder_only_fails(tmp_path, name, data):
   assert not observe(tmp_path, D(name), {name: data}).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-04: NUL-only text content passes")
 def test_nul_bytes_fail(tmp_path):
   assert not observe(tmp_path, D("r.md"), {"r.md": b"\x00" * 64}).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-05: a PDF with only the %PDF- header passes (no %%EOF / object check)")
 def test_header_only_pdf_fails(tmp_path):
   assert not observe(tmp_path, D("a.pdf"), {"a.pdf": b"%PDF-"}).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-06: a file older than the task start (stale mtime) passes")
 def test_stale_file_flagged(tmp_path):
   s = FsSession(tmp_path)
   path = s.p("out/a.json")
@@ -236,15 +224,11 @@ def test_folder_kind_on_a_file_fails(tmp_path):
   assert not observe(tmp_path, D("dwg.txt/", "folder"), {"dwg.txt": b"x"}).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-08: a header-only sheet counts as a populated row")
 def test_header_only_sheet_fails(tmp_path):
   data = make_xlsx({"Schedule": [["circuit", "vd_pct"]]})
   assert not observe(tmp_path, D("a.xlsx", sheet="Schedule"), {"a.xlsx": data}).ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-09: action evidence is a bare substring; 1-char evidence matches anything")
 def test_trivial_action_evidence_rejected(tmp_path):
   _, g = gate_for(tmp_path, D("", "action", action="create ticket", evidence="1"))
   g.note_tool_output('{"error": "permission denied", "code": 401}')
@@ -343,3 +327,190 @@ def test_cancel_is_not_swallowed_by_the_gate(tmp_path):  # F-24 guard
   g = harness.CompletionGate(s, harness.ConstraintRegister())
   with pytest.raises(taskbridge.Cancelled):
     asyncio.run(g.observe(D(s.p("a.txt"))))
+
+
+# ------------------------------------------------ guard tests for the Dec 5 gate fixes
+@pytest.mark.parametrize("name,data", [
+    ("r.md", b"N/A"), ("r.md", b"# Report\n"), ("r.md", b"# Report\n## Results\n\n## Notes\n"),
+    ("r.md", b"# Report\nTODO\nTBD\n"), ("r.md", b"---\n"), ("r.txt", b"..."), ("r.txt", b"???"),
+    ("r.md", b"Intro.\n\nLorem ipsum dolor sit amet, consectetur.\n\nOutro."),
+    ("r.md", b"Dear {{ client_name }}, the schedule is attached."),
+    ("r.md", b"The voltage drop is [INSERT VALUE] percent."),
+    ("r.md", b"<placeholder> and more words here"),
+    ("a.json", b'{"a": null, "b": [], "c": ""}'), ("a.json", b'{"a": {"b": {}}}'),
+    ("a.json", b'["TBD", null]'), ("a.csv", b"a,b\n,\n-,N/A\n"), ("a.csv", b"a,b\nTODO,TODO\n"),
+])
+def test_more_stub_shapes_fail(tmp_path, name, data):  # F-03
+  o = observe(tmp_path, D(name), {name: data})
+  assert o.ok is False and o.detail, (name, o)
+
+
+@pytest.mark.parametrize("name,data", [
+    ("r.md", b"42"), ("r.txt", b"yes"), ("r.md", b"# Report\nVoltage drop 1.885 %."),
+    ("r.md", b"The task list is done. A TODO for later: nothing."),
+    ("a.json", b'{"a": 0}'), ("a.json", b'{"ok": false}'), ("a.json", b'[0]'),
+    ("a.csv", b"a,b\n0,none\n"), ("a.csv", b"a,b\nB-01,1.885\n,\n"),
+    ("r.md", b"Notes on the lorem of the grid"),  # one word of the stub is not the stub
+])
+def test_real_small_outputs_still_pass(tmp_path, name, data):  # F-03 guard against false fails
+  o = observe(tmp_path, D(name), {name: data})
+  assert o.ok is True, (name, o.detail)
+
+
+def test_placeholder_docx_and_xlsx_fail(tmp_path):  # F-03
+  import io, zipfile  # pylint: disable=import-outside-toplevel
+  buf = io.BytesIO()
+  with zipfile.ZipFile(buf, "w") as z:
+    z.writestr("word/document.xml", "<w:document><w:p><w:t>Lorem ipsum dolor</w:t></w:p></w:document>")
+  assert not observe(tmp_path, D("a.docx"), {"a.docx": buf.getvalue()}).ok
+  sheet = make_xlsx({"S": [["circuit", "vd_pct"], ["TBD", "TBD"], [None, "-"]]})
+  assert not observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": sheet}).ok
+
+
+def test_xlsx_header_only_variants_and_good_sheets(tmp_path):  # F-08
+  good = [make_xlsx({"S": [["circuit", "vd_pct"], ["B-01", "1.885"]]}),
+          make_xlsx({"S": [["B-01", "1.885"]]}),  # one data row with a number
+          make_xlsx({"S": [["circuit", "vd"], ["B-01", "ok"]]}, shared=True),
+          make_xlsx({"S": [["total", "4.63"]]})]
+  for i, data in enumerate(good):
+    assert observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": data}).ok, i
+  bad = make_xlsx({"S": [["circuit", "vd_pct"]]}, shared=True)  # shared strings are read too
+  assert not observe(tmp_path, D("a.xlsx"), {"a.xlsx": bad}).ok
+  two = make_xlsx({"Empty": [["h1", "h2"]], "Data": [["h1", "h2"], ["1", "2"]]})
+  assert observe(tmp_path, D("a.xlsx"), {"a.xlsx": two}).ok  # any real sheet will do when none is declared
+
+
+@pytest.mark.parametrize("ext,head", [("xlsx", b"\x00" * 64), ("pdf", b"GARBAGE"), ("png", b"hello"),
+                                     ("docx", b"%PDF-")])
+def test_truncated_files_still_get_a_magic_check(ext, head):  # F-02
+  d = D(f"/a.{ext}")
+  o = harness.inspect_bytes(d, head + b"\x01" * 100, size=11_000_000, truncated=True)
+  assert o.ok is False and "header" in o.detail
+  good = {"xlsx": b"PK\x03\x04", "pdf": b"%PDF-1.7", "png": b"\x89PNG\r\n\x1a\n", "docx": b"PK\x03\x04"}[ext]
+  assert harness.inspect_bytes(d, good + b"x" * 50, size=11_000_000, truncated=True).ok is True
+
+
+def test_truncated_text_with_nul_fails():  # F-02, F-04
+  assert not harness.inspect_bytes(D("/a.md"), b"abc\x00" * 10, size=11_000_000, truncated=True).ok
+  assert harness.inspect_bytes(D("/a.md"), b"abc " * 10, size=11_000_000, truncated=True).ok
+
+
+def test_nul_inside_real_text_fails(tmp_path):  # F-04
+  assert not observe(tmp_path, D("r.md"), {"r.md": b"# Title\nbody\x00more"}).ok
+  assert not observe(tmp_path, D("a.csv"), {"a.csv": b"a,b\n1,2\x00\n"}).ok
+
+
+@pytest.mark.parametrize("data,ok", [
+    (b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n%%EOF\n", True),
+    (b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", False),  # no EOF
+    (b"%PDF-1.4\n%%EOF\n", False),  # no object
+    (b"%PDF-1.4\n1 0 obj\n" + b"x" * 5000 + b"\n%%EOF", True),
+    (b"%PDF-1.4\n%%EOF\n" + b"x" * 5000 + b"1 0 obj", False),  # EOF not in the last 1 KB
+])
+def test_pdf_trailer_and_objects(tmp_path, data, ok):  # F-05
+  assert observe(tmp_path, D("a.pdf"), {"a.pdf": data}).ok is ok
+
+
+def test_symlink_message_and_regular_file_pass(tmp_path):  # F-01
+  (tmp_path / "real.json").write_bytes(b'{"a": 1}')
+  os.symlink(tmp_path / "real.json", tmp_path / "a.json")
+  o = observe(tmp_path, D("a.json"))
+  assert not o.ok and "symlink" in o.detail
+  assert observe(tmp_path, D("real.json")).ok
+
+
+def test_symlinked_folder_member_not_flagged_only_deliverable_files(tmp_path):  # F-01 scope
+  os.makedirs(tmp_path / "d")
+  (tmp_path / "d" / "x.txt").write_bytes(b"x")
+  os.symlink(tmp_path / "d" / "x.txt", tmp_path / "d" / "y.txt")
+  assert observe(tmp_path, D("d/", "folder")).ok
+
+
+class NoExec(FsSession):
+  async def exec(self, command, timeout_sec=120):
+    raise RuntimeError("no shell")
+
+
+class OddExec(FsSession):
+  async def exec(self, command, timeout_sec=120):
+    return {"exit_code": 0, "output": "garbage\n|||\n"}
+
+
+@pytest.mark.parametrize("cls", [NoExec, OddExec])
+def test_file_checks_never_fail_a_good_file_when_exec_is_unusable(tmp_path, cls):  # F-01/F-06 are hints
+  s = cls(tmp_path)
+  (tmp_path / "a.json").write_bytes(b'{"a": 1}')
+  h = harness.Harness(s, harness.budget_level("L0"))
+  h.gate.deliverables = [D(s.p("a.json"))]
+  assert asyncio.run(h.run_gate()).passed
+
+
+def test_fresh_file_passes_and_stale_check_needs_the_clock(tmp_path):  # F-06
+  s = FsSession(tmp_path)
+  path = s.p("a.json")
+  with open(path, "w") as fh:
+    fh.write('{"a": 1}')
+  old = time.time() - 86400
+  os.utime(path, (old, old))
+  # direct gate with no elapsed clock: stale check is off
+  g = harness.CompletionGate(s, harness.ConstraintRegister())
+  g.deliverables = [D(path)]
+  assert asyncio.run(g.check()).passed
+  # with a clock the same file fails, and a file written during the task passes
+  g = harness.CompletionGate(s, harness.ConstraintRegister(), elapsed=lambda: 30.0)
+  g.deliverables = [D(path)]
+  o = asyncio.run(g.check()).observations[0]
+  assert not o.ok and "before this task started" in o.detail
+  now = time.time() - 10
+  os.utime(path, (now, now))
+  assert asyncio.run(g.check()).passed
+  # a task that has run 2 days long accepts a 1-day-old file
+  g = harness.CompletionGate(s, harness.ConstraintRegister(), elapsed=lambda: 2 * 86400.0)
+  g.deliverables = [D(path)]
+  os.utime(path, (old, old))
+  assert asyncio.run(g.check()).passed
+
+
+def test_gate_costs_one_extra_exec_per_check(tmp_path):  # the stat call is batched
+  s = FsSession(tmp_path)
+  for n in ("a.json", "b.json"):
+    with open(s.p(n), "w") as fh:
+      fh.write('{"a": 1}')
+  g = harness.CompletionGate(s, harness.ConstraintRegister(), elapsed=lambda: 5.0)
+  g.deliverables = [D(s.p("a.json")), D(s.p("b.json"))]
+  asyncio.run(g.check())
+  assert len(s.execs) == 1 and s.execs[0].count("a.json") == 1
+
+
+def _evidence_gate(tmp_path, evidence):
+  _, g = gate_for(tmp_path, D("", "action", action="create ticket", evidence=evidence))
+  return g
+
+
+@pytest.mark.parametrize("evidence,output,ok", [
+    ("TICKET-1234", '{"id": "TICKET-1234", "status": "created"}', True),
+    ("1234", '{"id": 1234}', True),
+    ("1234", '{"id": 12345}', False),  # not a whole token
+    ("1234", '{"id": "x-1234"}', False),
+    ("id 1234", 'created: id 1234 ok', True),
+    ("TICKET-1234", '{"error": "TICKET-1234 not found"}', False),  # errors prove nothing
+    ("TICKET-1234", '{"isError": true, "content": "TICKET-1234"}', False),
+    ("TICKET-1234", "Error: TICKET-1234 failed", False),
+    ("TICKET-1234", "HTTP 500 TICKET-1234", False),
+    ("1", '{"id": 1}', False),  # too short
+    ("ab", "ab", False),
+    ("   ", "anything", False),
+    ("TICKET-1234", '{"error": null, "id": "TICKET-1234"}', True),  # a null error is not an error
+])
+def test_action_evidence_rules(tmp_path, evidence, output, ok):  # F-09
+  g = _evidence_gate(tmp_path, evidence)
+  g.note_tool_output(output)
+  assert asyncio.run(g.check()).observations[0].ok is ok
+
+
+def test_action_evidence_any_one_good_output_is_enough(tmp_path):  # F-09
+  g = _evidence_gate(tmp_path, "TICKET-9")
+  g.note_tool_output('{"error": "TICKET-9 denied"}')
+  assert not asyncio.run(g.check()).observations[0].ok
+  g.note_tool_output('{"id": "TICKET-9"}')
+  assert asyncio.run(g.check()).observations[0].ok

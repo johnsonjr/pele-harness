@@ -39,6 +39,7 @@ memory; only paths, check names and timings are logged.
 from __future__ import annotations
 
 import base64
+import csv
 import dataclasses
 import io
 import json
@@ -369,6 +370,114 @@ def _xml_unescape(text: str) -> str:
           .replace("&apos;", "'").replace("&amp;", "&"))
 
 
+# ---- placeholder and template-stub detection (F-03)
+PLACEHOLDER_RE = re.compile(
+    r"(?:todo|tbd|tba|tbc|n/?a|none|null|nil|undefined|placeholder|x{3,}|\?+|\.{2,}|\u2026|"
+    r"fill(?: me)? in|to be (?:determined|done|completed|filled in|decided)|coming soon|"
+    r"lorem ipsum.*|insert\b.{0,40}|your .{0,30} here|replace (?:me|this).{0,30})",
+    re.I | re.S,
+)
+LOREM_RE = re.compile(r"lorem\s+ipsum", re.I)
+TEMPLATE_MARKER_RE = re.compile(
+    r"\{\{[^}\n]*\}\}|\[(?:insert|placeholder|todo|tbd|fill)[^\]\n]*\]|<(?:placeholder|insert)[^>\n]*>",
+    re.I,
+)
+HEADING_RE = re.compile(r"\s{0,3}#{1,6}(?:\s|$)")
+PROSE_EXT = ("md", "txt", "tex", "html", "docx", "")
+TEXT_MAGIC = {
+    "zip": b"PK\x03\x04", "xlsx": b"PK\x03\x04", "xlsm": b"PK\x03\x04", "docx": b"PK\x03\x04",
+    "pptx": b"PK\x03\x04", "pdf": b"%PDF-", "png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8", "jpeg": b"\xff\xd8",
+}
+
+
+def _is_placeholder(cell: Any) -> bool:
+  """True for empty text, bare punctuation and stub words such as TODO, TBD, N/A, lorem ipsum."""
+  if cell is None:
+    return True
+  if not isinstance(cell, str):
+    return False  # a number or boolean is content
+  cleaned = cell.strip().strip("[](){}<>*_`#>\"' \t\r\n.:;-")
+  return cleaned == "" or PLACEHOLDER_RE.fullmatch(cleaned) is not None
+
+
+def _json_leaves(value: Any) -> list[Any]:
+  if isinstance(value, dict):
+    return [leaf for v in value.values() for leaf in _json_leaves(v)]
+  if isinstance(value, list):
+    return [leaf for v in value for leaf in _json_leaves(v)]
+  return [value]
+
+
+def _prose_problem(text: str, ext: str) -> str:
+  """Why a text deliverable is a stub, or "". Checks the whole text, not single words."""
+  if _is_placeholder(text):
+    return "content is only placeholder text or empty"
+  if ext not in PROSE_EXT:
+    return ""
+  if LOREM_RE.search(text):
+    return "contains lorem ipsum filler"
+  marker = TEMPLATE_MARKER_RE.search(text)
+  if marker:
+    return f"contains an unfilled template marker {marker.group(0)[:40]!r}"
+  body = [ln for ln in text.splitlines() if ln.strip() and not HEADING_RE.match(ln)]
+  if not body:
+    return "only headings, no body text"
+  if all(_is_placeholder(ln) for ln in body):
+    return "the body is only placeholder lines"
+  return ""
+
+
+def _magic_problem(ext: str, head: bytes) -> str:
+  magic = TEXT_MAGIC.get(ext)
+  if magic and not head.startswith(magic):
+    return f"not a valid .{ext} file (bad header)"
+  return ""
+
+
+def _shared_strings(z: zipfile.ZipFile) -> list[str]:
+  if "xl/sharedStrings.xml" not in z.namelist():
+    return []
+  xml = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+  return [_xml_unescape("".join(re.findall(r"<(?:\w+:)?t\b[^>]*>([^<]*)", si)))
+          for si in re.findall(r"<(?:\w+:)?si\b[^>]*>(.*?)</(?:\w+:)?si>", xml, re.S)]
+
+
+def _xlsx_rows(xml: bytes, shared: list[str]) -> list[list[tuple[str, bool]]]:
+  """Rows of (text, is_number) cells of one worksheet part; empty cells are dropped."""
+  rows = []
+  text = xml.decode("utf-8", "replace")
+  for row in re.findall(r"<(?:\w+:)?row\b[^>]*>(.*?)</(?:\w+:)?row>", text, re.S):
+    cells = []
+    for attrs, inner in re.findall(r"<(?:\w+:)?c\b([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", row, re.S):
+      kind = re.search(r'\bt="([^"]*)"', attrs)
+      kind = kind.group(1) if kind else "n"
+      if kind == "inlineStr":
+        value = _xml_unescape("".join(re.findall(r"<(?:\w+:)?t\b[^>]*>([^<]*)", inner or "")))
+      else:
+        v = re.search(r"<(?:\w+:)?v\b[^>]*>([^<]*)", inner or "")
+        value = _xml_unescape(v.group(1)) if v else ""
+        if kind == "s" and value.isdigit() and int(value) < len(shared):
+          value = shared[int(value)]
+      if value.strip():
+        is_num = kind in ("n", "b") or bool(re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?%?", value.strip()))
+        cells.append((value, is_num))
+    if cells:
+      rows.append(cells)
+  return rows
+
+
+def _sheet_problem(rows: list[list[tuple[str, bool]]]) -> str:
+  """Why a sheet holds no real data, or "" (a lone all-text row is taken for a header)."""
+  if not rows:
+    return "no populated cell"
+  if len(rows) == 1 and not any(is_num for _, is_num in rows[0]):
+    return "only a header row, no data row"
+  data = rows[1:] if len(rows) > 1 else rows
+  if all(_is_placeholder(v) for row in data for v, _ in row):
+    return "every data cell is a placeholder"
+  return ""
+
+
 def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
                   truncated: bool = False) -> Observation:
   """Checks that a reopened deliverable has real content of its format.
@@ -388,6 +497,11 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
   if size == 0 or not data.strip():
     return Observation(path, False, "file is empty", size)
   if truncated:
+    bad = _magic_problem(ext, data[:16])
+    if not bad and ext in ("md", "txt", "csv", "json", "py", "tex", "html") and b"\x00" in data[:4096]:
+      bad = "contains NUL bytes (not text)"
+    if bad:
+      return Observation(path, False, bad, size)
     return Observation(path, True, f"{size} bytes (too large to inspect fully)", size)
   try:
     if ext in ("xlsx", "xlsm", "docx", "pptx", "zip"):
@@ -409,6 +523,14 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
             return Observation(path, False, f"sheet {d.sheet!r} has no populated cell", size)
           if not populated:
             return Observation(path, False, "no sheet has a populated cell", size)
+          shared = _shared_strings(z)
+          problems = {}
+          for n in ([d.sheet] if d.sheet else populated):
+            problems[n] = _sheet_problem(_xlsx_rows(z.read(sheets[n]), shared))
+          good = [n for n in populated if not problems.get(n, "") and (not d.sheet or n == d.sheet)]
+          if (d.sheet and problems[d.sheet]) or (not d.sheet and not good):
+            n = d.sheet or populated[0]
+            return Observation(path, False, f"sheet {n!r}: {problems[n]}", size)
           return Observation(path, True, f"xlsx, populated sheets: {populated}", size)
         if ext == "docx":
           if "word/document.xml" not in names:
@@ -416,7 +538,11 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
           text = re.sub(rb"<[^>]+>", b"", z.read("word/document.xml")).strip()
           if not text:
             return Observation(path, False, "docx has no text", size)
-          return _contains(d, text.decode("utf-8", "replace"), size, "docx")
+          text = text.decode("utf-8", "replace")
+          reason = _prose_problem(_xml_unescape(text), "docx")
+          if reason:
+            return Observation(path, False, reason, size)
+          return _contains(d, text, size, "docx")
         if ext == "pptx":
           slides = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
           if not slides:
@@ -426,6 +552,8 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
     if ext == "pdf":
       if not data.startswith(b"%PDF-"):
         return Observation(path, False, "does not start with %PDF-", size)
+      if b"%%EOF" not in data[-1024:] or b"obj" not in data:
+        return Observation(path, False, "pdf is cut short (no %%EOF trailer or no objects)", size)
       return Observation(path, True, "pdf", size)
     if ext == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
       return Observation(path, False, "not a PNG file", size)
@@ -434,20 +562,33 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
     if ext in ("png", "jpg", "jpeg", "stl", "dat"):
       return Observation(path, True, f"{ext}, {size} bytes", size)
     text = data.decode("utf-8")
+    if "\x00" in text:
+      return Observation(path, False, "contains NUL bytes (not text)", size)
     if ext in ("json", "ipynb"):
       value = json.loads(text)
       if value in ({}, [], None, ""):
         return Observation(path, False, "JSON is empty", size)
+      if all(_is_placeholder(leaf) for leaf in _json_leaves(value)):
+        return Observation(path, False, "JSON holds only null, empty or placeholder values", size)
     elif ext == "csv":
       rows = [r for r in text.splitlines() if r.strip().strip(",;")]
       if len(rows) < 2:
         return Observation(path, False, "CSV has a header but no data row", size)
+      try:
+        cells = [c for r in list(csv.reader(io.StringIO(text)))[1:] for c in r]
+      except csv.Error:
+        cells = []
+      if cells and all(_is_placeholder(c) for c in cells):
+        return Observation(path, False, "every CSV data cell is a placeholder", size)
     elif ext == "py":
       compile(text, path, "exec")
     elif ext == "ifc" and "ISO-10303-21" not in text[:200]:
       return Observation(path, False, "IFC lacks the ISO-10303-21 header", size)
     elif ext == "dxf" and "SECTION" not in text:
       return Observation(path, False, "DXF has no SECTION", size)
+    reason = _prose_problem(text, ext)
+    if reason:
+      return Observation(path, False, reason, size)
     return _contains(d, text, size, ext or "text")
   except (ValueError, SyntaxError, KeyError) as exc:
     return Observation(path, False, f"cannot parse as .{ext}: {type(exc).__name__}: {str(exc)[:200]}", size)
@@ -814,12 +955,42 @@ class GateReport:
     return "\n".join(lines) or "- no deliverables declared"
 
 
+MIN_EVIDENCE_CHARS = 3
+STALE_SLACK_SEC = 120  # container and harness clocks are compared only as a difference; allow some play
+ERROR_OUTPUT_RE = re.compile(r"\s*(?:error|exception|traceback|http\s*(?:4|5)\d\d)\b", re.I)
+
+
+def _looks_like_error(output: str) -> bool:
+  """A tool result that reports a failure cannot prove an action happened."""
+  if ERROR_OUTPUT_RE.match(output):
+    return True
+  try:
+    value = json.loads(output)
+  except ValueError:
+    return False
+  if isinstance(value, dict):
+    return bool(value.get("isError") or value.get("is_error") or value.get("error"))
+  return False
+
+
+def _evidence_in(evidence: str, output: str) -> bool:
+  """Whole-token match of the evidence in a tool result that did not fail."""
+  if _looks_like_error(output):
+    return False
+  ev = evidence.strip()
+  head = r"(?<![\w-])" if re.match(r"\w", ev) else ""
+  tail = r"(?![\w-])" if re.search(r"\w$", ev) else ""
+  return re.search(head + re.escape(ev) + tail, output) is not None
+
+
 class CompletionGate:
   """Reopens every deliverable at its path through the session."""
 
-  def __init__(self, session: Any, constraints: ConstraintRegister):
+  def __init__(self, session: Any, constraints: ConstraintRegister,
+               elapsed: Callable[[], float] | None = None):
     self.session = session
     self.constraints = constraints
+    self.elapsed = elapsed  # seconds since the task started; None turns the stale-file check off
     self.deliverables: list[Deliverable] = []
     self.tool_outputs: list[str] = []  # recent MCP results, for action evidence
     self.history: list[GateReport] = []  # failed observations are kept
@@ -832,8 +1003,11 @@ class CompletionGate:
     if d.kind == "action":
       if not d.evidence:
         return Observation("", False, f"action {d.action!r} has no recorded evidence")
-      if not any(d.evidence in out for out in self.tool_outputs):
-        return Observation("", False, f"action {d.action!r}: evidence not found in any tool result")
+      if len(d.evidence.strip()) < MIN_EVIDENCE_CHARS:
+        return Observation("", False, f"action {d.action!r}: evidence is too short to prove anything"
+                                      f" (quote at least {MIN_EVIDENCE_CHARS} characters of a tool result)")
+      if not any(_evidence_in(d.evidence, out) for out in self.tool_outputs):
+        return Observation("", False, f"action {d.action!r}: evidence not found in any successful tool result")
       return Observation("", True, f"action {d.action!r} confirmed by a tool result")
     if d.kind == "folder":
       result = await self.session.exec(
@@ -859,8 +1033,49 @@ class CompletionGate:
     except Exception as exc:  # pylint: disable=broad-exception-caught
       return Observation(d.path, False, f"cannot reopen: {type(exc).__name__}: {str(exc)[:200]}")
 
+  async def _file_problems(self, paths: list[str]) -> dict[str, str]:
+    """One exec: symlinks (F-01) and files older than the task (F-06, an untouched template).
+
+    Anything unexpected (no exec, odd output) yields no problems: this is a hint, not a verdict.
+    """
+    if not paths:
+      return {}
+    try:
+      result = await self.session.exec(
+          "date +%s; stat -c '%Y|%F|%n' -- " + " ".join(_quote(p) for p in paths) + " 2>/dev/null; true",
+          timeout_sec=30)
+    except _cancelled():
+      raise
+    except Exception:  # pylint: disable=broad-exception-caught
+      return {}
+    lines = str(result.get("output") or "").splitlines()
+    try:
+      now = int(lines[0])
+    except (IndexError, ValueError):
+      return {}
+    found = {}
+    for line in lines[1:]:
+      parts = line.split("|", 2)
+      if len(parts) != 3 or not parts[0].isdigit():
+        continue
+      mtime, kind, path = int(parts[0]), parts[1], parts[2]
+      if "symbolic link" in kind:
+        found[path] = "is a symlink: write a real file (a symlink is not exported as a file)"
+      elif self.elapsed is not None:
+        age = now - mtime
+        if age > self.elapsed() + STALE_SLACK_SEC:
+          found[path] = (f"was last modified {age // 60} min ago, before this task started: it looks like an"
+                         " untouched template or input; write the real result to it")
+    return found
+
   async def check(self) -> GateReport:
     observations = [await self.observe(d) for d in self.deliverables]
+    passing = [o.path for d, o in zip(self.deliverables, observations)
+               if d.kind == "file" and o.ok and o.path]
+    problems = await self._file_problems(passing)
+    for i, o in enumerate(observations):
+      if o.ok and o.path in problems:
+        observations[i] = Observation(o.path, False, problems[o.path], o.size)
     report = GateReport(observations, self.constraints.blocking())
     self.history.append(report)
     return report
@@ -1049,7 +1264,7 @@ class Harness:
     left = session.time_left()
     self.phases = PhaseController(left)
     self.constraints = ConstraintRegister()
-    self.gate = CompletionGate(session, self.constraints)
+    self.gate = CompletionGate(session, self.constraints, self.elapsed)
     self.gate.deliverables = extract_deliverables(session.instruction, session.workdir)
     self.log = ArtifactLog(clock)
     self.critic = critic
@@ -1145,6 +1360,22 @@ class Harness:
       if not report.passed and phase is not None and phase.name in ("P4_verify", "P5_finalize"):
         notes.append("[Gate check]\n" + report.text())
     return "\n".join(notes) or None
+
+  def fallback_summary(self) -> str:
+    """A final message built from the gate's last report, for a run that ended with none (F-21)."""
+    lines = ["Final status (written by the harness: the model gave no closing message)."]
+    if self.gate.history:
+      lines.append("Deliverables at the last completion check:")
+      lines.append(self.gate.history[-1].text())
+    elif self.gate.deliverables:
+      lines.append("Deliverables (not checked):")
+      lines += [f"- {d.path or d.action}" for d in self.gate.deliverables]
+    else:
+      lines.append("No deliverables were declared or found in the task text.")
+    verdicts = self.constraints.verdicts()
+    if verdicts:
+      lines.append("Constraints: " + ", ".join(f"{cid} {v}" for cid, v in verdicts.items()))
+    return "\n".join(lines)
 
   async def before_finish(self, answer: str, margin_sec: float) -> str | None:
     left = self.session.time_left()
@@ -1264,6 +1495,15 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
 
     async def put_file(self, path, data, append=False):
       return await atomic_write_container(self.session, path, data, append)
+
+    async def run(self):
+      out = await super().run()
+      if isinstance(out, str) and out.strip():
+        return out
+      # The endpoint ignored tool_choice=none at finish (F-21): rubric graders read the final message.
+      out = self.harness.fallback_summary()
+      self.session.final_message = out
+      return out
 
     async def after_tools(self):
       return await self.harness.after_tools()

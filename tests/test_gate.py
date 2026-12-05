@@ -16,7 +16,7 @@ def test_extract_output_not_input():
 
 
 def test_xlsx_populated_and_sheet():
-  data = make_xlsx({"Summary": [["a", "b"]], "Empty": []})
+  data = make_xlsx({"Summary": [["a", "1"]], "Empty": []})
   assert harness.inspect_bytes(D("/a.xlsx", sheet="Summary"), data).ok
   o = harness.inspect_bytes(D("/a.xlsx", sheet="Empty"), data)
   assert not o.ok and "no populated" in o.detail
@@ -32,7 +32,7 @@ def test_bad_formats():
   assert not harness.inspect_bytes(D("/a.csv"), b"h1,h2\n").ok
   assert harness.inspect_bytes(D("/a.csv"), b"h1,h2\n1,2\n").ok
   assert not harness.inspect_bytes(D("/a.pdf"), b"hello").ok
-  assert harness.inspect_bytes(D("/a.pdf"), b"%PDF-1.7 ...").ok
+  assert harness.inspect_bytes(D("/a.pdf"), b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n").ok
   assert not harness.inspect_bytes(D("/a.py"), b"def (:").ok
   assert not harness.inspect_bytes(D("/a.md"), b"   \n").ok
   assert not harness.inspect_bytes(D("/a.ifc"), b"hello").ok
