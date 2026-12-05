@@ -15,6 +15,7 @@ Push auth is HTTPS only (SSH egress from the box is blocked). A repo-local crede
 ## CI rules
 - No paid model calls. `MODEL_PROXY_URL` and `MODEL_PROXY_KEY` in the kit job are obvious dummy values in plain env, not secrets. After a successful Docker build, later model-connectivity stages are expected to fail without a real proxy; `scripts/ci-kit-check.sh` treats yaml + files + build as the CI bar.
 - `kit artifacts` is skipped: there is no `artifacts/` yet; those come from `eval/run.py` after the freeze (a paid run).
+- The entry checkout is unshallow (`fetch-depth: 0`) so the kit can measure full git history against the 1 GiB repo limit.
 - Mutation testing is not run in CI.
 
 ## Freeze (after Sun Dec 27, 2026, 11:59 PM ET)

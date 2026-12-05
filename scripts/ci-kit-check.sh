@@ -26,13 +26,13 @@ data = json.load(open(path, encoding="utf-8"))
 stages = data.get("stages") or []
 print("kit check stages:")
 for s in stages:
-    print(f"  [{s.get('status','?'):4}] {s.get('name')}: {(s.get('detail') or '')[:300]}")
+    detail = (s.get("detail") or "").replace("\n", " ")
+    print(f"  [{s.get('status','?'):4}] {s.get('name')}: {detail[:300]}")
 
 def last(name):
     hits = [s for s in stages if s.get("name") == name]
     return hits[-1] if hits else None
 
-# The first "model" stage is settings (before build). A later "model" is connectivity.
 yaml = last("submission.yaml")
 files = last("files")
 build = last("build")
@@ -45,12 +45,20 @@ failed = [n for n, s in needed.items() if s.get("status") not in ("pass", "warn"
 if failed:
     print("required stages failed:", ", ".join(failed))
     sys.exit(1)
-# Settings model stage must have passed for the build to have run.
-settings = next((s for s in stages if s.get("name") == "model"), None)
-if settings and settings.get("status") not in ("pass", "warn"):
+
+# The official kit records "model" twice when both run: settings before
+# build, then a connectivity probe after build. With dummy MODEL_PROXY_*
+# the probe is expected to fail; settings (if listed) must have passed.
+build_idx = stages.index(build)
+model_before = [
+    s for i, s in enumerate(stages)
+    if s.get("name") == "model" and i < build_idx
+]
+if any(s.get("status") not in ("pass", "warn") for s in model_before):
     print("model settings stage failed before build")
     sys.exit(1)
-later = [s for s in stages[stages.index(build)+1:] if s.get("status") == "fail"]
+
+later = [s for s in stages[build_idx + 1 :] if s.get("status") == "fail"]
 if later:
     names = ", ".join(s["name"] for s in later)
     print(
