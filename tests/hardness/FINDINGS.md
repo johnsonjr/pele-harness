@@ -180,3 +180,14 @@ Drafted by Codex gpt-6.2-astra against `cf1f691`, then applied on `b9d31c8` (aft
 | F-25 | **FIXED** `ca727d2` | An unknown `PELE_BUDGET_LEVEL` prints `pele-harness: unknown PELE_BUDGET_LEVEL '<value>', using L1` on stderr and returns L1. Unset, empty, or whitespace-only values select L1 silently; known names are case-insensitive and stripped. | The original xfail, Codex's l2/empty/typo cases, plus whitespace, L9, no warning on known names, and an explicit argument that overrides env and still warns. |
 
 All 25 findings are now FIXED (0 WONTFIX, 0 open). F-13, F-15 and F-24 were fixed Dec 4; the rest on Dec 5.
+
+### Result after batch 3 (observed Sat Dec 5, 2026, evening)
+| Item | After batch 2 | After batch 3 (`ca727d2` / `ebd1c91`) |
+|---|---|---|
+| Tests | 587: 581 passed, 6 xfail, 0 failed | 614: 614 passed, 0 xfail, 0 failed |
+| Open findings | 5 (F-10, F-11, F-12, F-20, F-25) | 0 (all 25 FIXED, 0 WONTFIX) |
+| `scripts/test.sh --flake 3` | identical x3 (581 passed, 6 xfail) | identical x3 (614 passed each) |
+| `harness.py` coverage | 894/940 lines (94.2%), 347/378 branches (91.8%) | 913/959 lines (94.3%), 357/388 branches (92.0%) |
+| Mutation (`harness.py`, whole file) | 2032/3088 killed, plus 6 timeouts (65.8%; 66.0% with timeouts); 1040 survived, 10 no tests | 2072/3122 killed, plus 6 timeouts (66.4%; 66.6% with timeouts); 1034 survived, 10 no tests. Scope is the whole file, same as batch 2. |
+
+CI: https://github.com/johnsonjr/pele-harness/actions/runs/47567220502 (batch 3, green).

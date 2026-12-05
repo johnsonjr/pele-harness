@@ -30,9 +30,9 @@ Result on Dec 3 (observed): 25 passed.
   - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
   - Dec 5 afternoon: 587 tests: 581 passed, 6 xfail (F-10, F-11, F-12, F-20, F-25 still open).
   - Dec 5 evening: 614 tests: 614 passed, 0 xfail, 0 failed. Those five were drafted by Codex and reviewed into `main`; all 25 findings are fixed. Guard tests sit at the end of `test_h1_gate.py`, `test_h2_checkers.py`, `test_h3_phases.py`, `test_h4_critic.py` and `test_h6_submission.py`.
-  - Dec 5, `scripts/test.sh --flake 3` (Hypothesis `ci` profile): identical outcomes x3 (581 passed, 6 xfail each).
-  - `harness.py` coverage Dec 5: 894/940 lines (94.2%), 347/378 branches (91.8%).
-  - Mutation Dec 5 (mutmut, whole `harness.py`, 3,088 mutants): 2,032 killed + 6 timeouts, 1,040 survived, 10 with no tests: 65.8% killed (66.0% counting timeouts). Not comparable with Dec 4 (65.0% of 2,214) because the file grew by about 870 mutants of new code. Largest survivor groups: `inspect_bytes` 325, `build_agent` 62, `Harness.declare` 54, `CompletionGate._observe` 51, `handle_tool` 39. The Dec 3 figure (67.1%) covered selected functions only.
+  - Dec 5 evening, `scripts/test.sh --flake 3` (Hypothesis `ci` profile): identical outcomes x3 (614 passed, 0 xfail each).
+  - `harness.py` coverage Dec 5 evening: 913/959 lines (94.3%), 357/388 branches (92.0%).
+  - Mutation Dec 5 evening (mutmut, whole `harness.py`, 3,122 mutants): 2,072 killed + 6 timeouts, 1,034 survived, 10 with no tests: 66.4% killed (66.6% counting timeouts). Scope is the whole file, as in the afternoon run (2,032/3,088 = 65.8%). The Dec 3 figure (67.1%) covered selected functions only.
   - `harness.py` coverage: 94% lines, 88% branches.
   - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
 - **Strict xfail rule.** A finding's test is `xfail(strict=True)`. When the code is fixed it turns into XPASS, which fails the run, so remove the marker in the same commit as the fix.
