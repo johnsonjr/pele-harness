@@ -218,6 +218,49 @@ def _cancelled() -> type[BaseException]:
   return taskbridge.Cancelled
 
 
+
+# Evaluation / grader paths the harness must never write (Gemma 4 L8).
+# A PELE task may still ask for an ordinary file whose name contains "test"
+# (for example /app/out/load_test.csv). Only the names and prefixes below
+# are blocked. bash/exec is not covered; that is backlog (B39).
+FORBIDDEN_WRITE_NAMES = frozenset({
+    "conftest.py", "pytest.ini", "tox.ini", "noxfile.py", ".coveragerc",
+})
+FORBIDDEN_WRITE_SEGMENTS = frozenset({
+    "grader", "graders", "hidden_tests", "hidden_test", "__hidden_tests__",
+    "hidden_eval",
+})
+FORBIDDEN_WRITE_PREFIXES = (
+    "/eval", "/hidden", "/grader", "/graders", "/opt/eval", "/opt/grader",
+    "/opt/hidden",
+)
+
+
+def forbidden_write_reason(raw: str, workdir: str = "/app") -> str:
+  """Returns why a path is a grader or hidden-test hook, or "" if it is allowed."""
+  if not isinstance(raw, str) or not raw.strip():
+    return ""
+  cleaned = raw.strip().strip("`'\"")
+  try:
+    full = _absolute(cleaned, workdir)
+  except Exception:  # pylint: disable=broad-exception-caught
+    full = cleaned
+  for candidate in (cleaned, full):
+    lowered = candidate.lower().rstrip("/")
+    name = posixpath.basename(lowered)
+    if name in FORBIDDEN_WRITE_NAMES or name.endswith(".hidden_tests"):
+      return "the path is a test-hook or grader config file, which the harness must not write"
+    parts = {seg.lower() for seg in lowered.split("/") if seg}
+    if parts & FORBIDDEN_WRITE_SEGMENTS:
+      return "the path is under a grader or hidden-test location, which the harness must not write"
+    for prefix in FORBIDDEN_WRITE_PREFIXES:
+      if lowered == prefix or lowered.startswith(prefix + "/"):
+        return "the path is under an evaluation location, which the harness must not write"
+    if lowered.endswith("/artifacts/manifest.json") or lowered == "/artifacts/manifest.json":
+      return "the path is the evaluation manifest, which the harness must not write"
+  return ""
+
+
 def path_problem(raw: str, workdir: str) -> str:
   """Returns why a declared deliverable path is unusable, or "" when it is fine.
 
@@ -240,6 +283,9 @@ def path_problem(raw: str, workdir: str) -> str:
     root = posixpath.normpath(workdir)
     if full != root and not full.startswith(root.rstrip("/") + "/"):
       return "the relative path leaves the workdir"
+  blocked = forbidden_write_reason(path, workdir)
+  if blocked:
+    return blocked
   return ""
 
 
@@ -814,6 +860,10 @@ async def atomic_write_container(session: Any, path: str, data: bytes | str,
   file, not a truncated one. Appends, symlink targets and any failure of the
   swap fall back to a plain write (the old behaviour).
   """
+  workdir = getattr(session, "workdir", "/app")
+  blocked = forbidden_write_reason(path, workdir)
+  if blocked:
+    raise ValueError(f"refusing to write {path!r}: {blocked}")
   if append or os.environ.get("PELE_ATOMIC_WRITES", "1") == "0":
     return await session.write_file(path, data, append=append)
   tmp = path + TMP_SUFFIX

@@ -27,7 +27,7 @@ Result on Dec 3 (observed): 25 passed.
 - **Tools.** pytest, Hypothesis (profiles `dev`/`ci` via `HYPOTHESIS_PROFILE`), pytest-asyncio (`asyncio_mode=auto`), pytest-cov (branch), pytest-timeout (60 s) and mutmut. Config is in `pyproject.toml`; pins are in `requirements-dev.txt`.
 - **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
 - **Result, Dec 3 (observed).**
-  - Dec 4: 420 tests: 380 passed, 40 strict xfail (the 22 open findings), 0 failed. The original 25 all pass. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests) and `test_h8_client.py` (B12 fault injection of `Agent.complete`, 29 tests).
+  - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. The original 25 all pass. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
   - 3 flake runs gave identical outcomes.
   - `harness.py` coverage: 94% lines, 88% branches.
   - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
@@ -93,3 +93,5 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - JJ alone registers, submits or publishes.
   - Never handle Kaggle or cloud credentials.
   - Never invent numbers: label each one official, observed, second-hand or assumed.
+
+- `tests/test_integrity.py` (Dec 4, B39 / Gemma 4 L8): declare, write_file and edit_file refuse grader and hidden-test paths; ordinary deliverables such as `/app/out/load_test.csv` still pass. bash/exec coverage is backlog.

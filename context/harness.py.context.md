@@ -158,3 +158,5 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - JJ alone registers, submits or publishes.
   - Never handle Kaggle or cloud credentials.
   - Never invent numbers: label each one official, observed, second-hand or assumed.
+
+- **Integrity (Dec 4, B39).** `forbidden_write_reason` blocks writes to grader / hidden-test / `/eval` paths from `path_problem` (so declare fails cleanly) and from `atomic_write_container` (so write_file and edit_file raise `ValueError`, which `PeleAgent.run_tool` turns into an `error:` result). bash is not covered.

@@ -27,7 +27,8 @@ Graders read the files on disk, so a missing file or a broken hard limit is the 
 | `requirements.txt` | `requirements.txt.context.md` | `openai==3.26.1`, `websockets==15.0.1`. `requirements-dev.txt` holds pytest. |
 | `LICENSE` | `LICENSE.context.md` | Apache-2.0 |
 | `README.md` | `README.md.context.md` | Human overview (exempt from the tree hash) |
-| `tests/` | `tests.context.md` | 25 original + 395 hardness, atomic-write and client tests (offline); `scripts/test.sh`, `pyproject.toml` |
+| `tests/` | `tests.context.md` | 25 original + hardness, atomic-write, client and integrity tests (offline); `scripts/test.sh`, `pyproject.toml` |
+| Gemma 4 lessons | `lessons.context.md` | Rules imported from the Gemma 4 post-mortem: no exploits, no stock baseline, paired eval, hold-out |
 | `context/plan/PLAN.json` | `PLAN.json.context.md` | 35 bolts, dates, kill thresholds (snapshot) |
 | `context/plan/EVAL_PLAN.md` | `EVAL_PLAN.md.context.md` | E1–E14 pre-registered thresholds (snapshot) |
 | `context/plan/DEMO_STORY.md` | `DEMO_STORY.md.context.md` | Writeup storyboard (snapshot) |
@@ -43,7 +44,7 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 ```
 
 ## Status (Dec 3, 2026, observed)
-- **Unit tests:** `scripts/test.sh` gives 420 tests (Dec 4): 380 passed and 40 strict xfail (22 open findings in `tests/hardness/FINDINGS.md`; F-13, F-15 and F-24 are fixed). The original 25 all pass.
+- **Unit tests:** `scripts/test.sh` gives 460 tests (Dec 4 evening): 420 passed and 40 strict xfail (22 open findings in `tests/hardness/FINDINGS.md`; F-13, F-15 and F-24 are fixed; 40 new integrity tests for B39). The original 25 all pass.
 - **Protocol tests:** the taskbridge protocol tests in `/workspace/pele-evidence/ci` give 4/4 PASS.
 - **Offline smoke:** `serve.py` against `mock_eval.py` with the model unreachable returns `done` in about 40 s on a 60 s budget.
 - **`kit validate`:** ok.
@@ -51,12 +52,14 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 - **Not measured:** no dev-set score and no cost. Both need paid runs after JJ sets the B02 budget cap.
 
 ## Working rules for agents
-- **No paid model calls.** Do not run `eval/run.py` or `kit check` with a real proxy until JJ sets a budget.
+- **No paid model calls.** Do not run `eval/run.py` or `kit check` with a real proxy until the VM and model proxy exist (the $3,600 cap is set; spend_guard must allow the run).
 - **Code rules:**
   - No task detection.
   - No reading of graders, references or `artifacts/`.
+  - No writing to grader, hidden-test or `/eval` paths (`forbidden_write_reason`; see `lessons.context.md`).
   - No web or external APIs.
   - Call only `MODEL_NAME`.
+  - No grader exploits or test-tampering: the harness solves tasks legitimately.
 - **Hygiene:** keep `taskbridge.py` byte-identical to upstream. Keep `harness.py` importable without `openai`.
 - **Context files must stay accurate.** Update the matching `*.context.md` in the same commit as the code. `context/` is part of the harness tree hash (only README/LICENSE/CHANGELOG are exempt), so freeze it with the harness on Dec 27 (B25).
 - **Numbers.** Never invent numbers. Label each one official, observed, second-hand or assumed.
