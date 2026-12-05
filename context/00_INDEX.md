@@ -45,7 +45,7 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 ```
 
 ## Status (Dec 3, 2026, observed)
-- **Unit tests:** `scripts/test.sh` gives 587 tests (Dec 5): 581 passed and 6 strict xfail (5 open findings in `tests/hardness/FINDINGS.md`: F-10, F-11, F-12, F-20, F-25, owned by the Codex branch `codex/extract-phase-budget`; the other 20 are fixed, with commits in the fix log). The original 25 all pass. CI runs them on every push (`context/gitops.context.md`).
+- **Unit tests:** `scripts/test.sh` gives 614 tests (Dec 5 evening): 614 passed, 0 xfail, 0 failed. All 25 findings in `tests/hardness/FINDINGS.md` are fixed. The original 25 all pass. CI runs them on every push (`context/gitops.context.md`).
 - **Protocol tests:** the taskbridge protocol tests in `/workspace/pele-evidence/ci` give 4/4 PASS.
 - **Offline smoke:** `serve.py` against `mock_eval.py` with the model unreachable returns `done` in about 40 s on a 60 s budget.
 - **`kit validate`:** ok.

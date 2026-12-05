@@ -176,9 +176,29 @@ def test_budget_env_parsing(monkeypatch, value, expected):
   assert harness.budget_level().name == expected
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-25: an unknown PELE_BUDGET_LEVEL silently falls back to L1 (no log line)")
 def test_unknown_budget_level_is_reported(monkeypatch, capsys):
   monkeypatch.setenv("PELE_BUDGET_LEVEL", "L9")
   harness.budget_level()
   assert "PELE_BUDGET_LEVEL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value,expected,warns", [
+    ("l2", "L2", False), ("L1", "L1", False), ("", "L1", False),
+    ("  L0  ", "L0", False), ("typo", "L1", True), ("L9", "L1", True),
+])
+def test_budget_env_diagnostic(monkeypatch, capsys, value, expected, warns):  # F-25
+  monkeypatch.setenv("PELE_BUDGET_LEVEL", value)
+  assert harness.budget_level().name == expected
+  err = capsys.readouterr().err
+  if warns:
+    assert err == f"pele-harness: unknown PELE_BUDGET_LEVEL '{value.strip()}', using L1\n"
+  else:
+    assert err == ""
+
+
+def test_budget_level_argument_overrides_env_and_still_warns(monkeypatch, capsys):  # F-25
+  monkeypatch.setenv("PELE_BUDGET_LEVEL", "L2")
+  assert harness.budget_level("L9").name == "L1"
+  assert "unknown PELE_BUDGET_LEVEL 'L9'" in capsys.readouterr().err
+  assert harness.budget_level("L0").name == "L0"
+  assert capsys.readouterr().err == ""

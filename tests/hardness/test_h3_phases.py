@@ -61,8 +61,6 @@ def test_untimed_is_draft_and_announced_once():
   assert asyncio.run(h.after_tools()) is None
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-20: a zero or negative budget is treated as untimed (P2 draft) instead of finalize")
 @pytest.mark.parametrize("total", [0, -5])
 def test_zero_or_negative_budget_is_finalize(total):
   assert harness.PhaseController(total).phase_at(0).name == "P5_finalize"
@@ -220,3 +218,16 @@ def test_empty_model_output_gets_the_fallback_but_real_output_is_untouched(tmp_p
     assert asyncio.run(agent.run()) == "my real summary"
   finally:
     agent_core.Agent.run = orig
+
+
+@pytest.mark.parametrize("total,expected", [(None, "P2_draft"), (0, "P5_finalize"), (-5, "P5_finalize")])
+def test_untimed_and_exhausted_announce_once(total, expected):  # F-20
+  controller = harness.PhaseController(total)
+  assert controller.advance(-1).name == expected
+  assert controller.advance(10) is None
+  assert controller.total is total  # None stays None; 0 is not rewritten to None
+
+
+def test_untimed_none_is_not_exhausted():  # F-20: only None is untimed
+  assert harness.PhaseController(None).phase_at(0).name == "P2_draft"
+  assert harness.PhaseController(None).phase_at(1e9).name == "P2_draft"

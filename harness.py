@@ -73,9 +73,20 @@ BUDGET_LEVELS = {
 
 
 def budget_level(value: str | None = None) -> BudgetLevel:
-  """Returns the level named by `value` or env `PELE_BUDGET_LEVEL` (L1)."""
-  name = (value or os.environ.get("PELE_BUDGET_LEVEL") or "L1").upper()
-  return BUDGET_LEVELS.get(name, BUDGET_LEVELS["L1"])
+  """Returns the level named by `value` or env `PELE_BUDGET_LEVEL` (L1).
+
+  An unknown or blank-but-nonempty typo warns on stderr and falls back to L1.
+  Unset, empty, or whitespace-only values select L1 silently.
+  """
+  raw = value if (value is not None and str(value).strip()) else os.environ.get("PELE_BUDGET_LEVEL")
+  if raw is None or not str(raw).strip():
+    return BUDGET_LEVELS["L1"]
+  raw = str(raw).strip()
+  name = raw.upper()
+  if name not in BUDGET_LEVELS:
+    print(f"pele-harness: unknown PELE_BUDGET_LEVEL '{raw}', using L1", file=sys.stderr)
+    return BUDGET_LEVELS["L1"]
+  return BUDGET_LEVELS[name]
 
 
 # ----------------------------------------------------------- phase controller
@@ -135,7 +146,8 @@ class PhaseController:
   """Maps elapsed time to a phase and reports each phase change once."""
 
   def __init__(self, total_sec: float | None):
-    self.total = total_sec if total_sec and total_sec > 0 else None
+    # None stays untimed (P2). 0 or a negative budget is exhausted, not untimed (F-20).
+    self.total = total_sec
     self.current: Phase | None = None
 
   def ends_at(self, phase: Phase) -> float | None:
@@ -151,6 +163,8 @@ class PhaseController:
     """Returns the phase for `elapsed` seconds (P2 when untimed)."""
     if self.total is None:
       return PHASES[2]
+    if self.total <= 0:
+      return PHASES[-1]
     for phase in PHASES:
       end = self.ends_at(phase)
       if end is not None and elapsed < end:
@@ -174,9 +188,30 @@ DELIVERABLE_EXT = (
     "step", "stp", "stl", "tex", "ipynb", "m", "inp", "dat",
 )
 PATH_RE = re.compile(
-    r"(?<![\w./-])((?:/[\w.-]+)+/?|[\w-]+(?:/[\w.-]+)*\.(?:"
+    r"(?<![\w./-])(?P<plain>(?:/[\w.-]+)+/?|(?:\.{1,2}/)*[\w-]+(?:/[\w.-]+)*\.(?:"
     + "|".join(DELIVERABLE_EXT)
     + r"))(?![\w/])",
+    re.I,
+)
+# Quoted/backticked filenames may contain spaces (`my report.md`). Prefer a whole quoted
+# span over the unquoted fallback, which would otherwise cut at the first space.
+# The body of each quote style cannot contain its own delimiter, so an apostrophe
+# in "Don't" does not open a single-quoted path.
+_EXT = "|".join(DELIVERABLE_EXT)
+_QFILE = r"\.(?:" + _EXT + r")/?"
+DELIVERABLE_PATH_RE = re.compile(
+    r"`(?P<quoted_bt>(?:(?:\.{1,2}/|/)[^`\n]+|[^`\n]+" + _QFILE + r"))`|"
+    r'"(?P<quoted_dq>(?:(?:\.{1,2}/|/)[^"\n]+|[^"\n]+' + _QFILE + r'))"|'
+    r"'(?P<quoted_sq>(?:(?:\.{1,2}/|/)[^'\n]+|[^'\n]+" + _QFILE + r"))'|"
+    + PATH_RE.pattern,
+    re.I,
+)
+# Only the current clause counts (F-10). A comma, colon, semicolon, or "but"/"instead"/"then"
+# starts a new clause, as does "and" when it introduces a new output verb.
+# Bare "not" is too broad ("is not written to X") and is not treated as a negation.
+NEGATION = re.compile(
+    r"\b(?:do\s+not|don['’]t|does\s+not|doesn['’]t|never|must\s+not|mustn['’]t|"
+    r"should\s+not|shouldn['’]t|cannot|can['’]t|without)\b",
     re.I,
 )
 OUTPUT_WORDS = re.compile(
@@ -187,6 +222,10 @@ OUTPUT_WORDS = re.compile(
 INPUT_WORDS = re.compile(
     r"\b(read|given|provided|attached|input|existing|located|found|use"
     r"|uses|using|reference|see|from)\b",
+    re.I,
+)
+CLAUSE_SPLIT = re.compile(
+    r"[,;:]|\b(?:but|instead|then)\b|\band\s+(?=" + OUTPUT_WORDS.pattern + r")",
     re.I,
 )
 
@@ -294,8 +333,11 @@ def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Delive
   """Finds output paths in the task text by wording, never by task identity.
 
   A path counts when its sentence uses an output verb (write, save, ...) and
-  the words just before it are not input wording (read, given, ...). The model
-  corrects the list with pele_declare_deliverables.
+  the words just before it are not input wording (read, given, ...). A negation
+  in the same clause (`do not`, `without`, ...) suppresses that path only.
+  Quoted names may contain spaces; `./` and `../` resolve against `workdir`,
+  and the resolved path still has to pass `path_problem`. The model corrects
+  the list with pele_declare_deliverables.
 
   Args:
     instruction: The task text.
@@ -308,17 +350,25 @@ def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Delive
   for sentence in re.split(r"(?<=[.!?:;])\s+|\n", instruction):
     if not OUTPUT_WORDS.search(sentence):
       continue
-    for match in PATH_RE.finditer(sentence):
-      raw = match.group(1).rstrip(".,;:")  # sentence punctuation is not part of a path
+    for match in DELIVERABLE_PATH_RE.finditer(sentence):
+      raw = (match.group("quoted_bt") or match.group("quoted_dq") or match.group("quoted_sq")
+             or match.group("plain")).rstrip(".,;:")
       if raw.startswith("/") and "." not in posixpath.basename(raw.rstrip("/")) \
           and not raw.endswith("/"):
         continue  # a bare absolute name like /app is a directory hint
       before = sentence[max(0, match.start() - 40) : match.start()]
+      clause = CLAUSE_SPLIT.split(before)[-1]
+      if NEGATION.search(clause):
+        continue
       after_verb = OUTPUT_WORDS.search(before)
       if INPUT_WORDS.search(before) and not after_verb:
         continue
       path = _absolute(raw, workdir)
       if path.rstrip("/") == workdir.rstrip("/"):
+        continue
+      # path_problem is applied to the resolved path so a legal `../` prefix is
+      # kept after normpath, while grader paths and control characters still fail.
+      if path_problem(path, workdir):
         continue
       kind = "folder" if path.endswith("/") else "file"
       found.setdefault(path, Deliverable(path=path, kind=kind))

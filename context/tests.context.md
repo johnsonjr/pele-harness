@@ -28,7 +28,8 @@ Result on Dec 3 (observed): 25 passed.
 - **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
 - **Result, Dec 3 (observed).**
   - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
-  - Dec 5: 587 tests: 581 passed, 6 xfail, 0 failed. 17 findings were fixed in two batches (flip the xfail, add guard tests); F-10, F-11, F-12, F-20 and F-25 stay xfail because the Codex branch owns them. Guard tests sit at the end of `test_h1_gate.py`, `test_h2_checkers.py`, `test_h3_phases.py` and `test_h4_critic.py`.
+  - Dec 5 afternoon: 587 tests: 581 passed, 6 xfail (F-10, F-11, F-12, F-20, F-25 still open).
+  - Dec 5 evening: 614 tests: 614 passed, 0 xfail, 0 failed. Those five were drafted by Codex and reviewed into `main`; all 25 findings are fixed. Guard tests sit at the end of `test_h1_gate.py`, `test_h2_checkers.py`, `test_h3_phases.py`, `test_h4_critic.py` and `test_h6_submission.py`.
   - Dec 5, `scripts/test.sh --flake 3` (Hypothesis `ci` profile): identical outcomes x3 (581 passed, 6 xfail each).
   - `harness.py` coverage Dec 5: 894/940 lines (94.2%), 347/378 branches (91.8%).
   - Mutation Dec 5 (mutmut, whole `harness.py`, 3,088 mutants): 2,032 killed + 6 timeouts, 1,040 survived, 10 with no tests: 65.8% killed (66.0% counting timeouts). Not comparable with Dec 4 (65.0% of 2,214) because the file grew by about 870 mutants of new code. Largest survivor groups: `inspect_bytes` 325, `build_agent` 62, `Harness.declare` 54, `CompletionGate._observe` 51, `handle_tool` 39. The Dec 3 figure (67.1%) covered selected functions only.
@@ -98,3 +99,5 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - Never invent numbers: label each one official, observed, second-hand or assumed.
 
 - `tests/test_integrity.py` (Dec 4, B39 / Gemma 4 L8): declare, write_file and edit_file refuse grader and hidden-test paths; ordinary deliverables such as `/app/out/load_test.csv` still pass. bash/exec coverage is backlog.
+
+The hardness suites cover clause-local negation, quoted filenames, dot-relative paths, exhausted versus untimed phase announcements, and exact budget-level diagnostics (F-10–12, F-20, F-25).

@@ -235,23 +235,17 @@ def test_trivial_action_evidence_rejected(tmp_path):
   assert not asyncio.run(g.check()).observations[0].ok
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-10: extractor treats a negated instruction as a deliverable")
 def test_extract_ignores_negated_path():
   paths = [d.path for d in harness.extract_deliverables(
       "Do not write to /app/input.csv; write results to /app/out.json.")]
   assert paths == ["/app/out.json"]
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-11: extractor truncates a backticked path with a space")
 def test_extract_backticked_path_with_space():
   paths = [d.path for d in harness.extract_deliverables("Save the report as `my report.md`.")]
   assert paths == ["/app/my report.md"]
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-12: extractor misses ./relative paths")
 def test_extract_dot_relative_path():
   paths = [d.path for d in harness.extract_deliverables("Write output to ./out/a.json.")]
   assert paths == ["/app/out/a.json"]
@@ -514,3 +508,52 @@ def test_action_evidence_any_one_good_output_is_enough(tmp_path):  # F-09
   assert not asyncio.run(g.check()).observations[0].ok
   g.note_tool_output('{"id": "TICKET-9"}')
   assert asyncio.run(g.check()).observations[0].ok
+
+
+# ------------------------------------------------ F-10, F-11, F-12 (drafted by Codex, reviewed)
+@pytest.mark.parametrize("negation", ["Do not", "Don't", "Don’t", "Never", "Must not", "Without",
+                                      "Cannot", "Can't", "Should not", "Shouldn't"])
+def test_negation_ends_at_next_clause(negation):
+  text = f"{negation} overwrite 'old copy.md', but save ./new.md."
+  assert [d.path for d in harness.extract_deliverables(text)] == ["/app/new.md"]
+
+
+@pytest.mark.parametrize("quote", ["'", '"', "`"])
+def test_mixed_relative_and_quoted_paths_preserve_order(quote):
+  text = f"Save ./a.csv, {quote}../draft files/my report.md{quote} and ../b.json."
+  paths = [d.path for d in harness.extract_deliverables(text, "/work/task")]
+  assert paths == ["/work/task/a.csv", "/work/draft files/my report.md", "/work/b.json"]
+
+
+def test_negation_is_clause_local_not_sentence_wide():  # F-10, tighter than Codex
+  # "and write" starts a new clause, so the second path is kept
+  assert [d.path for d in harness.extract_deliverables(
+      "Do not write to /app/a.csv and write to /app/b.csv.")] == ["/app/b.csv"]
+  # "and /app/b.csv" stays in the negated clause (no new output verb)
+  assert [d.path for d in harness.extract_deliverables(
+      "Do not write to /app/a.csv and /app/b.csv.")] == []
+  # a later positive clause after a semicolon is kept
+  assert [d.path for d in harness.extract_deliverables(
+      "Do not write to /app/input.csv; write results to /app/out.json.")] == ["/app/out.json"]
+  # negation after the first path does not un-write the first path
+  assert [d.path for d in harness.extract_deliverables(
+      "Write to /app/a.json and don't write to /app/b.json.")] == ["/app/a.json"]
+
+
+def test_apostrophe_in_dont_does_not_steal_a_quoted_path():  # F-11 review
+  assert [d.path for d in harness.extract_deliverables(
+      "Don't overwrite 'old copy.md', but save ./new.md.")] == ["/app/new.md"]
+  assert [d.path for d in harness.extract_deliverables(
+      "Save as `o'brien report.md`.")] == ["/app/o'brien report.md"]
+
+
+def test_dotdot_resolves_against_workdir_and_respects_path_problem():  # F-12 review
+  # legal walk-up is resolved, then kept
+  assert [d.path for d in harness.extract_deliverables(
+      "Write output to ../b.json.", "/work/task")] == ["/work/b.json"]
+  # the same walk-up into a forbidden eval path is dropped after resolve
+  assert [d.path for d in harness.extract_deliverables(
+      "Write results to ./../../eval/secret.json and to ./ok.json.", "/app")] == ["/app/ok.json"]
+  # ./ still resolves inside the workdir
+  assert [d.path for d in harness.extract_deliverables(
+      "Write output to ./out/a.json.", "/app")] == ["/app/out/a.json"]
