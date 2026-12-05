@@ -509,12 +509,9 @@ class ConstraintRegister:
         fields[key] = str(args[key])
     for key in ("limit", "value", "tolerance"):
       if args.get(key) is not None:
-        number = float(args[key])
-        if not math.isfinite(number):
-          raise ValueError(f"{key} must be a finite number")
-        fields[key] = number
+        fields[key] = _finite(args[key], key)
     if args.get("hard") is not None:
-      fields["hard"] = bool(args["hard"])
+      fields["hard"] = _strict_bool(args["hard"])
     if fields.get("comparator") not in COMPARATORS:
       raise ValueError(f"comparator must be one of {list(COMPARATORS)}")
     if "limit" not in fields or "quantity" not in fields:
@@ -534,13 +531,55 @@ class ConstraintRegister:
 # -------------------------------------------------------- deterministic checks
 
 
-def _num(args: dict[str, Any], key: str) -> float:
-  if key not in args:
-    raise ValueError(f"missing argument {key}")
-  value = float(args[key])
+def _finite(raw: Any, key: str) -> float:
+  """A finite float from a number or numeric string; a bool or non-finite value is an error."""
+  if isinstance(raw, bool):
+    raise ValueError(f"{key} must be a number, not a boolean")
+  value = float(raw)
   if not math.isfinite(value):
     raise ValueError(f"{key} must be finite")
   return value
+
+
+def _strict_bool(raw: Any) -> bool:
+  if isinstance(raw, bool):
+    return raw
+  if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
+    return raw.strip().lower() == "true"
+  raise ValueError(f"hard must be true or false, not {raw!r}")
+
+
+def _num(args: dict[str, Any], key: str, *, min: float | None = None, positive: bool = False) -> float:
+  """A required finite number; `min` is an inclusive lower bound, `positive` means > 0."""
+  if key not in args:
+    raise ValueError(f"missing argument {key}")
+  return _bounded(_finite(args[key], key), key, min, positive)
+
+
+def _opt(args: dict[str, Any], key: str, default: float, *, min: float | None = None,
+         positive: bool = False) -> float:
+  """An optional finite number (the default when absent or null)."""
+  if args.get(key) is None:
+    return default
+  return _bounded(_finite(args[key], key), key, min, positive)
+
+
+def _bounded(value: float, key: str, min: float | None, positive: bool) -> float:
+  if positive and value <= 0:
+    raise ValueError(f"{key} must be greater than 0")
+  if min is not None and value < min:
+    raise ValueError(f"{key} must be at least {min:g}")
+  return value
+
+
+def _nums(args: dict[str, Any], key: str) -> list[float]:
+  """A required non-empty list of finite numbers (a string is not a list)."""
+  raw = args.get(key)
+  if not isinstance(raw, (list, tuple)):
+    raise ValueError(f"{key} must be a non-empty list of numbers")
+  if not raw:
+    raise ValueError(f"{key} must be a non-empty list of numbers")
+  return [_finite(x, f"{key}[{i}]") for i, x in enumerate(raw)]
 
 
 def check_compare(a):
@@ -548,22 +587,32 @@ def check_compare(a):
   op = str(a.get("comparator", "<="))
   if op not in COMPARATORS:
     raise ValueError(f"comparator must be one of {list(COMPARATORS)}")
-  tol = float(a.get("tolerance", 0.0))
+  tol = _opt(a, "tolerance", 0.0, min=0.0)
   return {"ok": COMPARATORS[op](value, limit, tol), "margin": limit - value}
 
 
 def check_voltage_drop_1ph(a):
-  """Two-wire drop: 2 * I * L * R (R in ohm/km, L one-way in m)."""
-  i, l, r, v = _num(a, "current_a"), _num(a, "length_m"), _num(a, "r_ohm_per_km"), _num(a, "voltage_v")
-  drop = 2 * i * (l / 1000.0) * r
+  """Two-wire drop: 2 * I * L * (R cos(phi) + X sin(phi)) (R, X in ohm/km, L one-way in m).
+
+  `power_factor` (default 1) and `x_ohm_per_km` (default 0) are optional; without them this is
+  the plain 2 * I * L * R. B-01 (193, 13.4 A, R 0.764, X 0.0477, pf 0.98) gives 3.9218 V.
+  """
+  i, l = _num(a, "current_a", min=0), _num(a, "length_m", min=0)
+  r, v = _num(a, "r_ohm_per_km", min=0), _num(a, "voltage_v", positive=True)
+  x = _opt(a, "x_ohm_per_km", 0.0, min=0)
+  pf = _opt(a, "power_factor", 1.0)
+  if not 0 < pf <= 1:
+    raise ValueError("power_factor must be in (0, 1]")
+  sin = math.sqrt(1 - pf * pf)
+  drop = 2 * i * (l / 1000.0) * (r * pf + x * sin)
   return {"drop_v": drop, "drop_pct": 100.0 * drop / v}
 
 
 def check_voltage_drop_3ph(a):
   """Three-phase drop: sqrt(3) * I * L * (R cos(phi) + X sin(phi))."""
-  i, l, v = _num(a, "current_a"), _num(a, "length_m"), _num(a, "voltage_v")
-  r, x = _num(a, "r_ohm_per_km"), float(a.get("x_ohm_per_km", 0.0))
-  pf = float(a.get("power_factor", 1.0))
+  i, l, v = _num(a, "current_a", min=0), _num(a, "length_m", min=0), _num(a, "voltage_v", positive=True)
+  r, x = _num(a, "r_ohm_per_km", min=0), _opt(a, "x_ohm_per_km", 0.0, min=0)
+  pf = _opt(a, "power_factor", 1.0)
   if not 0 < pf <= 1:
     raise ValueError("power_factor must be in (0, 1]")
   sin = math.sqrt(1 - pf * pf)
@@ -573,37 +622,37 @@ def check_voltage_drop_3ph(a):
 
 def check_pump_affinity(a):
   """Affinity laws for a speed change: Q ~ n, H ~ n^2, P ~ n^3."""
-  ratio = _num(a, "speed_new") / _num(a, "speed_old")
+  ratio = _num(a, "speed_new", positive=True) / _num(a, "speed_old", positive=True)
   out = {"ratio": ratio}
   if "flow" in a:
-    out["flow"] = _num(a, "flow") * ratio
+    out["flow"] = _num(a, "flow", min=0) * ratio
   if "head" in a:
-    out["head"] = _num(a, "head") * ratio**2
+    out["head"] = _num(a, "head", min=0) * ratio**2
   if "power" in a:
-    out["power"] = _num(a, "power") * ratio**3
+    out["power"] = _num(a, "power", min=0) * ratio**3
   return out
 
 
 def check_beam_ss_udl(a):
   """Simply supported beam, uniform load w over span L (consistent units)."""
-  w, l = _num(a, "w"), _num(a, "span")
+  w, l = _num(a, "w"), _num(a, "span", positive=True)
   out = {"m_max": w * l**2 / 8.0, "v_max": w * l / 2.0}
   if "e" in a and "i" in a:
-    out["deflection_max"] = 5 * w * l**4 / (384.0 * _num(a, "e") * _num(a, "i"))
+    out["deflection_max"] = 5 * w * l**4 / (384.0 * _num(a, "e", positive=True) * _num(a, "i", positive=True))
   return out
 
 
 def check_present_worth(a):
   """Present worth of cash flows [c0, c1, ...] at discount rate r per period."""
   rate = _num(a, "rate")
-  flows = [float(x) for x in a.get("cash_flows", [])]
-  if not flows:
-    raise ValueError("cash_flows must be a non-empty list")
+  if rate <= -1:
+    raise ValueError("rate must be greater than -1")
+  flows = _nums(a, "cash_flows")
   return {"present_worth": sum(c / (1 + rate) ** t for t, c in enumerate(flows))}
 
 
 def check_sum(a):
-  values = [float(x) for x in a.get("values", [])]
+  values = _nums(a, "values")
   total = math.fsum(values)
   out = {"sum": total, "count": len(values)}
   if "limit" in a:
@@ -663,6 +712,8 @@ def check_unit_convert(a):
   if src in TEMPERATURES and dst in TEMPERATURES:
     src, dst = TEMPERATURES[src], TEMPERATURES[dst]
     kelvin = {"c": value + 273.15, "f": (value - 32) * 5 / 9 + 273.15, "k": value}[src]
+    if kelvin < -1e-9:
+      raise ValueError("temperature is below absolute zero")
     out = {"c": kelvin - 273.15, "f": (kelvin - 273.15) * 9 / 5 + 32, "k": kelvin}[dst]
     return {"value": out, "unit": dst}
   if src in TEMPERATURES or dst in TEMPERATURES:
@@ -695,8 +746,12 @@ def run_checker(name: str, args: dict[str, Any]) -> str:
   if not isinstance(args, dict):
     return f"error: args must be an object, not {type(args).__name__}"
   try:
-    return json.dumps(fn(args))
+    result = fn(args)
+    # A result that overflowed to inf or NaN must not reach the model as non-JSON text.
+    return json.dumps(result, allow_nan=False)
   except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
+    if "JSON compliant" in str(exc):
+      return "error: ValueError: the result is not a finite number (inputs too large?)"
     return f"error: {type(exc).__name__}: {exc}"
 
 
@@ -898,17 +953,31 @@ the evidence does not show as done (a missing file, a missing sheet or section, 
 question). Answer with JSON only: {"unmet": ["..."]}, an empty list when everything is covered."""
 
 
-def parse_critic(text: str) -> list[str]:
-  """Reads the critic's JSON answer; returns [] when it cannot be parsed."""
-  match = re.search(r"\{.*\}", text or "", re.S)
-  if not match:
-    return []
-  try:
-    value = json.loads(match.group(0))
-  except ValueError:
-    return []
-  unmet = value.get("unmet") if isinstance(value, dict) else None
-  return [str(u)[:500] for u in unmet][:20] if isinstance(unmet, list) else []
+def parse_critic(text: str) -> list[str] | None:
+  """Reads the critic's JSON answer.
+
+  Returns the unmet list ([] means the critic found nothing), or None when no JSON object with
+  an `unmet` list can be found. Prose braces and extra JSON objects around the verdict are fine:
+  the first object that holds an `unmet` list wins.
+  """
+  text = text or ""
+  decoder = json.JSONDecoder()
+  pos = text.find("{")
+  while pos != -1:
+    try:
+      value, _ = decoder.raw_decode(text, pos)
+    except ValueError:
+      value = None
+    if isinstance(value, dict) and isinstance(value.get("unmet"), list):
+      return [str(u)[:500] for u in value["unmet"]][:20]
+    pos = text.find("{", pos + 1)
+  return None
+
+
+CRITIC_RETRY = ("Your last reply was not the JSON object asked for. Answer again with JSON only, exactly"
+                ' {"unmet": ["..."]}, or {"unmet": []} when every ask is covered.')
+CRITIC_UNREADABLE = ("The reviewer's reply could not be read, so the harness cannot confirm every ask is done."
+                     " Re-check each explicit ask in the task against your deliverables yourself.")
 
 
 class Critic:
@@ -919,13 +988,16 @@ class Critic:
   loop's retry rules (a 400 is never resent unchanged).
   """
 
-  def __init__(self, ask: Callable[[list[dict[str, Any]]], Any]):
+  def __init__(self, ask: Callable[[list[dict[str, Any]]], Any], max_attempts: int = 3):
     self.ask = ask
+    self.max_attempts = max(1, max_attempts)  # replies asked for per review (1 + retries)
     self.calls = 0
+    self.unreadable = False  # the last review ended on the conservative verdict
 
   async def review(self, instruction: str, report: GateReport,
                    constraints: ConstraintRegister, answer: str) -> list[str]:
     self.calls += 1
+    self.unreadable = False
     body = (
         f"TASK:\n{instruction}\n\nINSPECTION OF DELIVERABLES:\n{report.text()}\n\n"
         "CONSTRAINTS:\n"
@@ -933,11 +1005,22 @@ class Critic:
                       for c in constraints.items.values()])
         + f"\n\nTHE AGENT'S FINAL ANSWER:\n{answer[:8000]}"
     )
-    text = await self.ask([
+    messages = [
         {"role": "system", "content": CRITIC_SYSTEM},
         {"role": "user", "content": body},
-    ])
-    return parse_critic(text)
+    ]
+    for attempt in range(self.max_attempts):
+      text = await self.ask(messages)
+      unmet = parse_critic(text if isinstance(text, str) else "")
+      if unmet is not None:
+        return unmet
+      if attempt + 1 < self.max_attempts:
+        messages = messages[:2] + [{"role": "assistant", "content": str(text or "")[:2000]},
+                                   {"role": "user", "content": CRITIC_RETRY}]
+    # Fail closed: an unreadable reviewer is not "nothing unmet". Send the model back once
+    # (critic_calls bounds how often) with a conservative verdict.
+    self.unreadable = True
+    return [CRITIC_UNREADABLE]
 
 
 # ------------------------------------------------------------ harness state
@@ -1084,6 +1167,10 @@ class Harness:
       except Exception as exc:  # pylint: disable=broad-exception-caught
         await self.session.log(f"pele: critic skipped ({type(exc).__name__})")
         return None
+      if self.critic.unreadable:
+        await self.session.log(
+            f"pele: critic output unparseable after {self.critic.max_attempts} attempts;"
+            " using the conservative verdict")
       if unmet:
         await self.session.log(f"pele: critic listed {len(unmet)} unmet asks")
         return ("A reviewer with fresh eyes says these asks are not shown as done:\n"

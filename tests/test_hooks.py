@@ -47,8 +47,8 @@ def test_critic_once_and_failure_tolerated():
 
 def test_parse_critic():
   assert harness.parse_critic('noise {"unmet": ["a", "b"]} tail') == ["a", "b"]
-  assert harness.parse_critic("nothing") == []
-  assert harness.parse_critic('{"unmet": "x"}') == []
+  assert harness.parse_critic("nothing") is None  # unreadable is not "nothing unmet" (F-23)
+  assert harness.parse_critic('{"unmet": "x"}') is None
 
 
 def test_after_tools_phase_directive():

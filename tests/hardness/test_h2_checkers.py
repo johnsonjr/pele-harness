@@ -54,8 +54,6 @@ def test_b01_cumulative_compare_via_checkers():
   assert round(at20["sum"], 3) == 5.562 and at20["ok"] is False
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-07: voltage_drop_1ph has no power factor / reactance terms; cannot reproduce B-01 3.9218 V")
 def test_b01_drop_with_1ph_checker():
   r = run("voltage_drop_1ph", current_a=13.4, length_m=193.0, r_ohm_per_km=0.764,
           x_ohm_per_km=0.0477, power_factor=0.98, voltage_v=208.0)
@@ -164,18 +162,18 @@ def test_unit_mismatch_is_error(src, dst):
     [("m", "ft"), ("kpa", "psi"), ("kw", "hp"), ("kg", "lb"), ("l", "gal_us"), ("c", "f"), ("k", "f")]))
 def test_unit_round_trip(v, pair):
   a, b = pair
+  if a in ("c", "k"):
+    v = abs(v)  # below absolute zero is an error now (F-16)
   there = run("unit_convert", value=v, **{"from": a, "to": b})["value"]
   back = run("unit_convert", value=there, **{"from": b, "to": a})["value"]
   assert math.isclose(back, v, rel_tol=1e-9, abs_tol=1e-6)
 
 
-@pytest.mark.parametrize("name", sorted(set(harness.CHECKERS) - {"sum"}))
+@pytest.mark.parametrize("name", sorted(harness.CHECKERS))
 def test_every_checker_rejects_empty_args(name):
   assert harness.run_checker(name, {}).startswith("error")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-19: sum with no values returns 0 (and ok=True against any upper limit)")
 def test_sum_empty_values_is_error():
   assert harness.run_checker("sum", {"limit": 5}).startswith("error")
 
@@ -232,8 +230,6 @@ def test_run_tool_survives_any_tool_exception(tmp_path):  # F-13
   assert out.startswith("error: AttributeError")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-14: non-finite inputs leak NaN/inf into checker JSON (invalid strict JSON)")
 @pytest.mark.parametrize("name,args", [
     ("voltage_drop_3ph", dict(current_a=1, length_m=1, r_ohm_per_km=1, voltage_v=400, x_ohm_per_km="inf",
                               power_factor=0.9)),
@@ -246,8 +242,6 @@ def test_non_finite_outputs_are_errors(name, args):
   assert out.startswith("error") or strict_json(out) is not None
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-14: tolerance=nan is accepted and silently makes every compare false")
 def test_compare_nan_tolerance_is_error():
   assert harness.run_checker("compare", {"value": 1, "limit": 2, "tolerance": "nan"}).startswith("error")
 
@@ -286,8 +280,6 @@ def test_temperature_to_non_temperature_is_error():  # F-15
   assert run("unit_convert", value=1, **{"from": "W", "to": "K"}).startswith("error")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-16: physically impossible inputs are computed silently")
 @pytest.mark.parametrize("name,args", [
     ("voltage_drop_1ph", dict(current_a=-10, length_m=50, r_ohm_per_km=1, voltage_v=230)),
     ("voltage_drop_1ph", dict(current_a=10, length_m=-50, r_ohm_per_km=1, voltage_v=230)),
@@ -299,8 +291,6 @@ def test_impossible_inputs_rejected(name, args):
   assert harness.run_checker(name, args).startswith("error")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-18: a string is iterated as digits for cash_flows/values")
 @pytest.mark.parametrize("name,args", [
     ("present_worth", dict(rate=0.1, cash_flows="123")), ("sum", dict(values="12")),
 ])
@@ -308,8 +298,6 @@ def test_string_sequences_rejected(name, args):
   assert harness.run_checker(name, args).startswith("error")
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason='F-17: pele_constraint hard="false" is stored as hard=True')
 def test_constraint_hard_string_false():
   reg = harness.ConstraintRegister()
   c = reg.upsert({"id": "a", "quantity": "q", "comparator": "<=", "limit": 1, "hard": "false"})
@@ -325,3 +313,100 @@ def test_run_tool_does_not_swallow_cancel(tmp_path):  # F-13 guard
   agent.harness.handle_tool = cancelled
   with pytest.raises(taskbridge.Cancelled):
     asyncio.run(agent.run_tool("pele_check", {"name": "sum", "args": {}}))
+
+
+# ------------------------------------------------ guard tests for the Dec 5 fixes
+def test_1ph_defaults_keep_the_plain_formula():  # F-07
+  r = run("voltage_drop_1ph", current_a=10, length_m=100, r_ohm_per_km=2.0, voltage_v=230)
+  assert r["drop_v"] == 2 * 10 * 0.1 * 2.0
+
+
+def test_1ph_b01_percent_and_unity_pf():  # F-07
+  r = run("voltage_drop_1ph", current_a=13.4, length_m=193.0, r_ohm_per_km=0.764,
+          x_ohm_per_km=0.0477, power_factor=0.98, voltage_v=208.0)
+  assert round(r["drop_pct"], 4) == round(100 * 3.9218 / 208.0, 4)
+  # pf 1: reactance drops out, so X does not matter
+  a = run("voltage_drop_1ph", current_a=5, length_m=50, r_ohm_per_km=1, x_ohm_per_km=9, power_factor=1.0, voltage_v=100)
+  b = run("voltage_drop_1ph", current_a=5, length_m=50, r_ohm_per_km=1, voltage_v=100)
+  assert a["drop_v"] == b["drop_v"]
+
+
+@pytest.mark.parametrize("pf", [0, -0.5, 1.5, "nan", True])
+def test_1ph_bad_power_factor(pf):  # F-07
+  out = harness.run_checker("voltage_drop_1ph", dict(current_a=1, length_m=1, r_ohm_per_km=1,
+                                                     voltage_v=100, power_factor=pf))
+  assert out.startswith("error")
+
+
+@pytest.mark.parametrize("name,args", [
+    ("compare", dict(value="inf", limit=1)), ("compare", dict(value=1, limit="-inf")),
+    ("compare", dict(value=1, limit=2, tolerance="inf")), ("compare", dict(value=1, limit=2, tolerance=-1)),
+    ("voltage_drop_1ph", dict(current_a=1, length_m=1, r_ohm_per_km=1, voltage_v=100, x_ohm_per_km="nan")),
+    ("voltage_drop_3ph", dict(current_a=1, length_m=1, r_ohm_per_km=1, voltage_v=100, power_factor="inf")),
+    ("pump_affinity", dict(speed_old=1, speed_new=1, flow="nan")),
+    ("beam_ss_udl", dict(w=1, span=1, e="inf", i=1)),
+    ("present_worth", dict(rate="inf", cash_flows=[1])), ("present_worth", dict(rate=-1, cash_flows=[1])),
+    ("present_worth", dict(rate=0.1, cash_flows=[1, "inf"])), ("sum", dict(values=[1, "nan"])),
+    ("unit_convert", dict(value="inf", **{"from": "m", "to": "ft"})),
+])
+def test_non_finite_and_out_of_domain_everywhere(name, args):  # F-14, F-16
+  assert harness.run_checker(name, args).startswith("error")
+
+
+@given(name=st.sampled_from(sorted(harness.CHECKERS)),
+       args=st.dictionaries(st.sampled_from(
+           ["value", "limit", "tolerance", "current_a", "length_m", "r_ohm_per_km", "x_ohm_per_km",
+            "voltage_v", "power_factor", "speed_old", "speed_new", "flow", "head", "power", "w", "span",
+            "e", "i", "rate", "cash_flows", "values", "from", "to"]),
+           st.one_of(st.floats(allow_nan=True, allow_infinity=True), st.lists(st.floats(), max_size=3)),
+           max_size=10))
+def test_checker_output_is_always_strict_json_or_error(name, args):  # F-14
+  out = harness.run_checker(name, args)
+  assert out.startswith("error") or strict_json(out) is not None
+
+
+def test_checker_result_overflow_is_a_clear_error():  # F-14
+  out = harness.run_checker("beam_ss_udl", dict(w=1e300, span=1e10))
+  assert out.startswith("error") and "not a finite number" in out
+
+
+def test_booleans_are_not_numbers_in_any_checker_input():  # F-16
+  assert harness.run_checker("compare", dict(value=True, limit=1)).startswith("error")
+  assert harness.run_checker("sum", dict(values=[True, 1])).startswith("error")
+
+
+def test_below_absolute_zero_is_error_but_zero_kelvin_is_fine():  # F-16
+  assert harness.run_checker("unit_convert", {"value": -300, "from": "c", "to": "k"}).startswith("error")
+  assert run("unit_convert", value=-273.15, **{"from": "c", "to": "k"})["value"] == pytest.approx(0, abs=1e-9)
+
+
+@pytest.mark.parametrize("values", [[], (), "", {}, None, 5])
+def test_sum_needs_a_non_empty_list(values):  # F-18, F-19
+  assert harness.run_checker("sum", {"values": values, "limit": 5}).startswith("error")
+
+
+def test_sum_still_works_with_numeric_strings_and_tuples():  # guard
+  assert run("sum", values=("1", 2, 3.5))["sum"] == 6.5
+
+
+@pytest.mark.parametrize("hard,expected", [(True, True), (False, False), ("true", True), ("False", False),
+                                           (" TRUE ", True)])
+def test_constraint_hard_parsing(hard, expected):  # F-17
+  reg = harness.ConstraintRegister()
+  c = reg.upsert({"id": "a", "quantity": "q", "comparator": "<=", "limit": 1, "hard": hard})
+  assert c.hard is expected
+
+
+@pytest.mark.parametrize("hard", ["yes", "0", 1, 0, [], "maybe"])
+def test_constraint_hard_garbage_is_an_error(hard):  # F-17
+  reg = harness.ConstraintRegister()
+  with pytest.raises(ValueError):
+    reg.upsert({"id": "a", "quantity": "q", "comparator": "<=", "limit": 1, "hard": hard})
+  assert reg.items == {}
+
+
+def test_constraint_numbers_reject_bool_and_non_finite():  # F-14/F-16 on the register
+  reg = harness.ConstraintRegister()
+  for bad in (True, "nan", "inf"):
+    with pytest.raises(ValueError):
+      reg.upsert({"id": "a", "quantity": "q", "comparator": "<=", "limit": bad})

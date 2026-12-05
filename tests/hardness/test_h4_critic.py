@@ -149,11 +149,9 @@ def test_parse_critic_ok(text, expected):
 
 @given(st.text(max_size=300))
 def test_parse_critic_never_raises(text):
-  assert isinstance(harness.parse_critic(text), list)
+  assert harness.parse_critic(text) is None or isinstance(harness.parse_critic(text), list)
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-22: greedy {...} match: prose braces or two JSON objects make the critic fail open ([])")
 @pytest.mark.parametrize("text", [
     'I looked at {the schedule}. Verdict: {"unmet": ["missing report"]}',
     '{"unmet": ["missing report"]} and also {"note": 1}',
@@ -162,10 +160,89 @@ def test_parse_critic_with_prose_braces(text):
   assert harness.parse_critic(text) == ["missing report"]
 
 
-@pytest.mark.finding
-@pytest.mark.xfail(strict=True, reason="F-23: empty or unparseable critic output is treated as 'nothing unmet' (fail-open, not logged)")
 @pytest.mark.parametrize("raw", ["", "I cannot review this.", '{"unmet": "the report"}'])
 def test_unparseable_critic_output_is_not_silent_pass(tmp_path, raw):
   s, h, _ = setup(tmp_path, GOOD, reply=raw)
   asyncio.run(h.before_finish("done", 60))
   assert any(l.startswith("pele: critic") and ("unparse" in l or "invalid" in l) for l in s.logs)
+
+
+# ------------------------------------------------ F-22 / F-23 guards: the critic fails closed
+@pytest.mark.parametrize("text,expected", [
+    ('{"unmet": []} {"unmet": ["later"]}', []),  # the first verdict wins
+    ('{"note": 1} {"unmet": ["a"]}', ["a"]),  # an object without `unmet` is skipped
+    ('{bad json} {"unmet": ["a"]}', ["a"]),
+    ('```json\n{"unmet": ["a", 3]}\n```', ["a", "3"]),
+    ('{"unmet": ["x"]', None),  # truncated
+    ('{"unmet": null}', None), ('[]', None), ('', None), (None, None), ('{', None), ('}{', None),
+])
+def test_parse_critic_scan(text, expected):
+  assert harness.parse_critic(text) == expected
+
+
+class Scripted:
+  def __init__(self, *replies):
+    self.replies, self.seen = list(replies), []
+
+  async def __call__(self, messages):
+    self.seen.append(messages)
+    return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+
+def review(critic, tmp_path):
+  s = FsSession(tmp_path, "Produce the report.")
+  h = harness.Harness(s, harness.budget_level("L1"), critic)
+  return s, h
+
+
+@pytest.mark.parametrize("raw", ["", "I cannot review this.", '{"unmet": "the report"}', None])
+def test_unreadable_critic_fails_closed_after_bounded_retries(tmp_path, raw):  # F-23
+  s, h, fake = setup(tmp_path, GOOD, reply=raw if raw is not None else "")
+  msg = asyncio.run(h.before_finish("done", 60))
+  assert msg is not None and harness.CRITIC_UNREADABLE in msg  # sent back, not accepted
+  assert len(fake.seen) == 3  # 1 try + 2 retries, then stop
+  assert any(l.startswith("pele: critic output unparseable") for l in s.logs)
+  assert h.critic.calls == 1
+  # L1 allows one critic call: the next finish is accepted, so there is no loop
+  assert asyncio.run(h.before_finish("done again", 60)) is None
+  assert len(fake.seen) == 3
+
+
+def test_retry_asks_again_with_the_bad_reply_and_a_nudge(tmp_path):  # F-23
+  fake = Scripted("sorry", '{"unmet": ["the report"]}')
+  s, h = review(harness.Critic(fake), tmp_path)
+  assert asyncio.run(h.critic.review("t", harness.GateReport([], []), harness.ConstraintRegister(), "a")) == ["the report"]
+  assert len(fake.seen) == 2 and fake.seen[1][2] == {"role": "assistant", "content": "sorry"}
+  assert fake.seen[1][3]["content"] == harness.CRITIC_RETRY
+  assert h.critic.unreadable is False
+
+
+def test_retry_then_clean_verdict_is_accepted(tmp_path):  # F-23
+  s, h, fake = setup(tmp_path, GOOD, reply="")
+  fake.reply = None
+  h.critic.ask = Scripted("", '{"unmet": []}')
+  assert asyncio.run(h.before_finish("done", 60)) is None
+  assert not any("unparseable" in l for l in s.logs)
+
+
+def test_max_attempts_one_means_no_retry(tmp_path):
+  fake = Scripted("")
+  c = harness.Critic(fake, max_attempts=1)
+  out = asyncio.run(c.review("t", harness.GateReport([], []), harness.ConstraintRegister(), "a"))
+  assert out == [harness.CRITIC_UNREADABLE] and len(fake.seen) == 1 and c.unreadable
+
+
+def test_non_string_reply_is_unreadable_not_a_crash(tmp_path):
+  c = harness.Critic(Scripted({"unmet": []}), max_attempts=2)
+  out = asyncio.run(c.review("t", harness.GateReport([], []), harness.ConstraintRegister(), "a"))
+  assert out == [harness.CRITIC_UNREADABLE]
+
+
+def test_critic_exception_is_still_skipped_not_closed(tmp_path):  # transport failure, logged
+  s = FsSession(tmp_path, "x")
+
+  async def boom(messages):
+    raise RuntimeError("down")
+  h = harness.Harness(s, harness.budget_level("L1"), harness.Critic(boom))
+  assert asyncio.run(h.before_finish("done", 60)) is None
+  assert any("critic skipped" in l for l in s.logs)
