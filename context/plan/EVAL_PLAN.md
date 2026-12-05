@@ -11,7 +11,7 @@ Thresholds are written as `pass_threshold: 0.03`-style numbers (the harness veri
 | E6 | Fresh-clone repro: mean delta over 3 to 5 random dev tasks | tools/repro_compare.py, band assumed (organizers publish none) | pass_threshold: 0.10 (max abs mean delta); task band 0.15 | breaker | repro_compare.py RESULT PASS |
 | E7 | Model families run on all 29 dev tasks with one frozen harness tree | Compare harness tree hash in both results.json | pass_threshold: 2 (minimum; rubric criterion 3) | evaluator | two results.json |
 | E8 | Budget levels on the full 29 tasks for the score-vs-cost curve | L0, L1, L2 on the cheap model | pass_threshold: 3 (minimum; rubric criterion 4) | evaluator | 3 ledger rows with usd |
-| E9 | Writeup words, headings and captions counted | tools/make_kaggle_copy.py (wc -w style) | pass_threshold: 1950 (max; official limit 2000) | judge_sim | script output |
+| E9 | Writeup words, including headings, captions, figure titles and alt text | tools/make_kaggle_copy.py (wc -w of the paste body). Precaution, until organizers confirm: captions, figure titles and alt text count toward the official 2,000-word cap | pass_threshold: 1950 (max internal bar; official limit 2000 including captions) | judge_sim | script output |
 | E10 | Required Writeup figures present and script-regenerated | Three figures + cover rebuilt from ledger with no manual edit | pass_threshold: 3 (figures, plus 1 cover) | judge_sim | figure scripts exit 0 |
 | E11 | kit check and kit artifacts on the frozen tag | `uv run python -m kit check` and `kit artifacts` | pass_threshold: 0 (max exit code) | breaker | terminal logs |
 | E12 | Artifacts size and count (official: at most 512 MiB and 10,000 files) | du and find on artifacts/ | pass_threshold: 512 (max MiB) | auditor | du output |
@@ -23,3 +23,12 @@ If R1 shows both MEP routing tasks still at 0 and the rest of the mean is not up
 
 ## Not evaluated here
 Hidden-set score (no feedback before the deadline), PE review of the walkthrough (B03 default is solo), and Stage 2 cost on the organizers' proxy.
+
+## Open official questions (Dec 4)
+
+Still unresolved by the organizers (`pele-comp/RULES_CHECK_2026-12-04.md`):
+
+1. **Do figure captions count toward the 2,000-word Writeup limit?** Precaution until they say otherwise: the total word count including captions, figure titles and alt text must stay at or under 2,000. E9's internal bar stays 1,950.
+2. **Does an edit or re-submit reset the Stage 2 tie-break timestamp?** Until they say otherwise, submit the final Writeup once.
+
+The Stage 2 model list is closed: 11 official `google-cloud` models, including `google-cloud/claude-opus-5-5`. The leftover Overview sentence that says "8 official" is stale. Sources: the same rules check, upstream `docs/models.md` at 5cf736f, and Kaggle Staff discussion 761330.

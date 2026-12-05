@@ -20,7 +20,7 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 # model_api is static: the kit allows no ${...} expansion here (kit/spec.py). To switch models, edit this line;
 # the code reads MODEL_NAME / MODEL_BASE_URL / MODEL_API_KEY injected by the kit, so no code change is needed.
-# Model choice provisional until the 8-vs-11 model list question is settled (docs/models.md lists eleven).
+# Submitted model: google-cloud/claude-opus-5-5 (on the official 11-model Stage 2 list, closed Dec 4; docs/models.md).
 # COMPACT_AT_TOKENS is left at the sample default (150000) until the Opus 5.5 context window is confirmed.
 env:
   PELE_BUDGET_LEVEL: "L1"   # L0 | L1 | L2, see harness.py BUDGET_LEVELS

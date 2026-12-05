@@ -131,7 +131,7 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - claude-opus-5-5
   - gpt-oss-120b, glm-5.2, gemma-4-26b, llama-4-maverick
 
-  Open conflict: one line of the Kaggle Overview says "8 official" models, and JJ has not resolved it yet. The harness must call only the declared model. In evaluation, a call to another model gets a 403.
+  Model list settled Dec 4: Stage 2 allows 11 official google-cloud models (pele-comp/RULES_CHECK_2026-12-04.md; upstream docs/models.md at 5cf736f, "Entries can use these eleven models"; Kaggle Staff, discussion 761330). The leftover Overview sentence that says "8 official" is stale. Submitted model stays google-cloud/claude-opus-5-5. The harness must call only the declared model. In evaluation, a call to another model gets a 403.
 - **No API keys (official).** The entry holds no keys and no `.env` files. `kit check` scans for them.
   - The model's URL and key arrive as environment variables: `MODEL_NAME`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`.
   - Claude and Gemini models also get `ANTHROPIC_*` or `GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_KEY`.
