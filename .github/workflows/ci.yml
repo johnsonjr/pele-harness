@@ -1,0 +1,83 @@
+# CI for johnsonjr/pele-harness. No paid model calls. Dummy MODEL_PROXY_* only.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
+      - name: Offline suite with coverage
+        run: .venv/bin/python -m pytest --cov --cov-branch --cov-report=term --cov-report=json:coverage.json
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          ver=8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${ver}/gitleaks_${ver}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+      - name: Scan
+        run: gitleaks detect --source . --verbose --redact --exit-code 1
+
+  kit:
+    name: Official kit validate and check (Docker build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Obvious dummies as plain env, not secrets. Enough to pass the model-settings
+      # stage; later connectivity would need a real proxy, which CI must never call.
+      MODEL_PROXY_URL: http://127.0.0.1:9
+      MODEL_PROXY_KEY: dummy-not-a-key
+    steps:
+      - name: Checkout entry
+        uses: actions/checkout@v4
+        with:
+          path: entry
+      - name: Checkout google-research/ple (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: google-research/ple
+          ref: 5cf736f8b6e6f28eea71cae52de0c3bedaa88fa2
+          path: ple
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: kit validate
+        working-directory: ple
+        run: uv run python -m kit validate ../entry
+      - name: kit check (build required; no smoke, no paid model calls)
+        working-directory: ple
+        run: bash ../entry/scripts/ci-kit-check.sh ../entry
+      - name: kit artifacts skipped
+        run: |
+          echo "Skipping \`kit artifacts\`: this entry has no artifacts/ yet."
+          echo "They come only from eval/run.py after the harness freeze, which is a paid run."

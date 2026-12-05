@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# pre-push hook: secret scan + fast offline tests. Installed by scripts/install-hooks.sh.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+scripts/secret-scan.sh
+scripts/test.sh --fast

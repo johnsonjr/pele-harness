@@ -25,3 +25,16 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 `kit check` needs Docker, plus `MODEL_PROXY_URL` and `MODEL_PROXY_KEY`. See `context/00_INDEX.md`.
 
 License: Apache-2.0 (`LICENSE`).
+
+## GitOps
+
+The public repo is [johnsonjr/pele-harness](https://github.com/johnsonjr/pele-harness). Commit locally, then:
+
+```bash
+scripts/install-hooks.sh          # once: pre-push secret scan + fast tests
+scripts/gitops-push.sh            # clean tree required; pushes main and prints the Actions URL
+```
+
+CI (tests + coverage, secret scan, official `kit validate` / `kit check` including the Docker build) is the remote gate: https://github.com/johnsonjr/pele-harness/actions
+
+CI never makes paid model calls. After Sunday Dec 27, 2026, 11:59 PM ET (harness freeze), the Writeup uses the commit SHA, and a pushed code change forces a full dev re-run. Details: `context/gitops.context.md`.

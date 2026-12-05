@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Single test entry point for pele-harness (offline: no Docker, no model, no cost).
 #   scripts/test.sh                 full suite + line/branch coverage
+#   scripts/test.sh --fast          full suite, no coverage (for hooks and gitops-push)
 #   scripts/test.sh --flake N       run the full suite N times and compare outcomes
 #   scripts/test.sh --mutation      mutmut on harness.py (slow)
 #   scripts/test.sh -- <pytest args>   pass extra args to pytest
@@ -13,6 +14,7 @@ fi
 mode=cov; n=3; extra=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --fast) mode=fast; shift;;
     --flake) mode=flake; n="${2:-3}"; shift 2;;
     --mutation) mode=mutation; shift;;
     --) shift; extra=("$@"); break;;
@@ -22,6 +24,8 @@ done
 case "$mode" in
   cov)
     "$PY" -m pytest --cov --cov-branch --cov-report=term --cov-report=json:coverage.json "${extra[@]}";;
+  fast)
+    "$PY" -m pytest -q -p no:cacheprovider "${extra[@]}";;
   flake)
     rc=0; rm -f /tmp/pele_flake_*.txt
     for i in $(seq 1 "$n"); do

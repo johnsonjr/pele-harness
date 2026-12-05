@@ -29,6 +29,7 @@ Graders read the files on disk, so a missing file or a broken hard limit is the 
 | `README.md` | `README.md.context.md` | Human overview (exempt from the tree hash) |
 | `tests/` | `tests.context.md` | 25 original + hardness, atomic-write, client and integrity tests (offline); `scripts/test.sh`, `pyproject.toml` |
 | Gemma 4 lessons | `lessons.context.md` | Rules imported from the Gemma 4 post-mortem: no exploits, no stock baseline, paired eval, hold-out |
+| GitOps | `gitops.context.md` | Local commit, `scripts/gitops-push.sh`, GitHub Actions as the remote gate |
 | `context/plan/PLAN.json` | `PLAN.json.context.md` | 35 bolts, dates, kill thresholds (snapshot) |
 | `context/plan/EVAL_PLAN.md` | `EVAL_PLAN.md.context.md` | E1–E14 pre-registered thresholds (snapshot) |
 | `context/plan/DEMO_STORY.md` | `DEMO_STORY.md.context.md` | Writeup storyboard (snapshot) |
@@ -63,3 +64,4 @@ evaluator --ws--> taskbridge._session --> harness.solve(session)
 - **Hygiene:** keep `taskbridge.py` byte-identical to upstream. Keep `harness.py` importable without `openai`.
 - **Context files must stay accurate.** Update the matching `*.context.md` in the same commit as the code. `context/` is part of the harness tree hash (only README/LICENSE/CHANGELOG are exempt), so freeze it with the harness on Dec 27 (B25).
 - **Numbers.** Never invent numbers. Label each one official, observed, second-hand or assumed.
+- **GitOps.** Commit locally, then `scripts/gitops-push.sh`. Only this repo is pushed. After the Dec 27 freeze, a pushed code change forces a full re-run and a new Writeup SHA. See `context/gitops.context.md`.

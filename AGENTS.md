@@ -9,3 +9,4 @@ Quick rules:
 - **No paid model calls, no API keys, no `.env` files in the repo, no web access from the harness, and no task-specific branching.**
 - **No grader exploits or test-tampering.** Do not write hidden tests, pytest hooks or graders. `tests/test_integrity.py` must stay green.
 - **Update the matching context file in the same commit** as the code it describes.
+- **GitOps.** Commit locally, then `scripts/gitops-push.sh` (clean tree, tests, secret scan, push `main`). Only this entry repo goes to GitHub. See `context/gitops.context.md`.
