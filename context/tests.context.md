@@ -27,8 +27,11 @@ Result on Dec 3 (observed): 25 passed.
 - **Tools.** pytest, Hypothesis (profiles `dev`/`ci` via `HYPOTHESIS_PROFILE`), pytest-asyncio (`asyncio_mode=auto`), pytest-cov (branch), pytest-timeout (60 s) and mutmut. Config is in `pyproject.toml`; pins are in `requirements-dev.txt`.
 - **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
 - **Result, Dec 3 (observed).**
-  - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. The original 25 all pass. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
-  - 3 flake runs gave identical outcomes.
+  - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
+  - Dec 5: 587 tests: 581 passed, 6 xfail, 0 failed. 17 findings were fixed in two batches (flip the xfail, add guard tests); F-10, F-11, F-12, F-20 and F-25 stay xfail because the Codex branch owns them. Guard tests sit at the end of `test_h1_gate.py`, `test_h2_checkers.py`, `test_h3_phases.py` and `test_h4_critic.py`.
+  - Dec 5, `scripts/test.sh --flake 3` (Hypothesis `ci` profile): identical outcomes x3 (581 passed, 6 xfail each).
+  - `harness.py` coverage Dec 5: 894/940 lines (94.2%), 347/378 branches (91.8%).
+  - Mutation Dec 5 (mutmut, whole `harness.py`, 3,088 mutants): 2,032 killed + 6 timeouts, 1,040 survived, 10 with no tests: 65.8% killed (66.0% counting timeouts). Not comparable with Dec 4 (65.0% of 2,214) because the file grew by about 870 mutants of new code. Largest survivor groups: `inspect_bytes` 325, `build_agent` 62, `Harness.declare` 54, `CompletionGate._observe` 51, `handle_tool` 39. The Dec 3 figure (67.1%) covered selected functions only.
   - `harness.py` coverage: 94% lines, 88% branches.
   - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
 - **Strict xfail rule.** A finding's test is `xfail(strict=True)`. When the code is fixed it turns into XPASS, which fails the run, so remove the marker in the same commit as the fix.

@@ -156,3 +156,14 @@ Free, offline fixes (no model calls). Commit `333a07f`. After this batch: 581 pa
 | F-08 | **FIXED** `333a07f` | xlsx cells are read (inline and shared strings). A sheet holding exactly one row with no number in it is a header-only sheet and fails; a sheet whose data cells are all stubs fails. With no sheet declared, one good populated sheet is enough. Residual: a one-row all-text sheet that is real data cannot be told from a header (a number in the row, or any second row, avoids it). | xfail became a passing test, plus 4 good sheet shapes, shared-string header-only and a two-sheet workbook. |
 | F-09 | **FIXED** `333a07f` | Action evidence must be at least 3 characters, match as a whole token (digits inside a longer id do not count) and come from a tool result that did not fail (an `error` key, `isError`, or text starting with Error/Exception/Traceback/HTTP 4xx-5xx is ignored; `"error": null` is fine). One good result among several is enough. | xfail became a passing test, plus 13 evidence/output cases and an any-one-good-output test. |
 | F-21 | **FIXED** `333a07f` | `PeleAgent.run` returns a harness-written summary (last gate report, or the declared list, plus constraint verdicts) when the model ended with no closing message, and stores it in `session.final_message`, which taskbridge sends. A real model message is never replaced. | xfail became a passing test (now also checks the message and `final_message`), plus summary shapes and empty/None/whitespace versus real output. |
+
+### Result after the Dec 5 fixes (observed Sat Dec 5, 2026)
+| Item | Dec 4 | Dec 5 |
+|---|---|---|
+| Tests | 420: 380 passed, 40 xfail, 0 failed (460 with the integrity tests: 420 passed, 40 xfail) | 587: 581 passed, 6 xfail, 0 failed |
+| Open findings | 22 | 5 (F-10, F-11, F-12, F-20, F-25), all owned by the Codex branch `codex/extract-phase-budget`; 17 fixed here, 0 WONTFIX |
+| `scripts/test.sh --flake 3` | identical x3 | identical x3 (581 passed, 6 xfail each) |
+| `harness.py` coverage | 636/673 lines (94.5%), 213/236 branches (90.3%) | 894/940 lines (94.2%), 347/378 branches (91.8%) |
+| Mutation (`harness.py`, whole file) | 1440/2214 killed (65.0%) | 2032/3088 killed, plus 6 timeouts (65.8%; 66.0% with timeouts); 1040 survived, 10 no tests. The new code adds about 870 mutants, so this is not a like-for-like gain. Biggest survivor groups: `inspect_bytes` 325 (its tests still assert `not o.ok` more than the detail), `build_agent` 62, `Harness.declare` 54, `CompletionGate._observe` 51, `handle_tool` 39. |
+
+CI: https://github.com/johnsonjr/pele-harness/actions/runs/47565544233 (batch 1, green) and https://github.com/johnsonjr/pele-harness/actions/runs/47566010031 (batch 2, green).
