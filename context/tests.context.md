@@ -103,7 +103,7 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - Never handle Kaggle or cloud credentials.
   - Never invent numbers: label each one official, observed, second-hand or assumed.
 
-- `tests/test_integrity.py` (B39 / G1): declarations and file writes cover protected and ordinary deliverable paths. Model bash tests use a fake session to verify that protected reads, writes and deletes stop before exec and that allowed commands reach exec verbatim. Cases include redirections, chained commands, in-place edits, copy and move targets, inline Python, search patterns and here-document data.
+- `tests/test_integrity.py` (B39 / G1, R2-1): declarations and file writes cover protected and ordinary deliverable paths. Model bash tests assert the full refusal text and verify that refused commands skip exec. Exact operand tests cover command prefixes, options, target directories, and Python modes and paths. The Bash corpus uses a fake session to verify verbatim forwarding and the full tool result for ordinary engineering commands, including writes within a workdir folder named `eval`. It covers `find -delete`, `tee`, `dd`, links, `truncate`, `install`, inline Python constants and simple bindings, redirections, search patterns, here-documents, and fail-open parser errors.
 
 The hardness suites cover clause-local negation, quoted filenames, dot-relative paths, exhausted versus untimed phase announcements, and exact budget-level diagnostics (F-10–12, F-20, F-25).
 
