@@ -12,6 +12,7 @@ import subprocess
 import sys
 import types
 import zipfile
+from xml.sax.saxutils import escape, quoteattr
 
 import logging
 
@@ -100,7 +101,7 @@ def make_xlsx(sheets, shared=False):
     z.writestr("[Content_Types].xml", "<Types/>")
     entries, rels = [], []
     for i, (name, rows) in enumerate(sheets.items(), 1):
-      entries.append(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>')
+      entries.append(f'<sheet name={quoteattr(name)} sheetId="{i}" r:id="rId{i}"/>')
       rels.append(f'<Relationship Id="rId{i}" Type="worksheet" Target="worksheets/sheet{i}.xml"/>')
       body = ""
       for row in rows:
@@ -109,10 +110,10 @@ def make_xlsx(sheets, shared=False):
           if v is None:
             cells += '<c r="A1"/>'
           elif shared:
-            strings.append(v)
+            strings.append(escape(str(v)))
             cells += f'<c t="s"><v>{len(strings) - 1}</v></c>'
           else:
-            cells += f'<c t="inlineStr"><is><t>{v}</t></is></c>'
+            cells += f'<c t="inlineStr"><is><t>{escape(str(v))}</t></is></c>'
         body += f"<row>{cells}</row>"
       z.writestr(f"xl/worksheets/sheet{i}.xml", f"<worksheet><sheetData>{body}</sheetData></worksheet>")
     z.writestr("xl/workbook.xml", '<workbook xmlns:r="r"><sheets>' + "".join(entries) + "</sheets></workbook>")
