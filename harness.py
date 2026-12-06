@@ -1732,8 +1732,9 @@ async def atomic_write_container(session: Any, path: str, data: bytes | str,
 # --------------------------------------------------------------------- critic
 
 CRITIC_SYSTEM = """You are a strict reviewer. You see a task, the list of its deliverables with the harness's \
-inspection of each, and its registered constraints. You cannot run tools. List every explicit ask in the task that \
-the evidence does not show as done (a missing file, a missing sheet or section, an unmet limit, an unanswered \
+inspection when available, and its registered constraints. The deliverable list describes what the agent plans to \
+deliver. Use the inspection and final answer to assess the evidence. You cannot run tools. List every explicit \
+ask in the task that the evidence does not show as done (a missing file, a missing sheet or section, an unmet limit, an unanswered \
 question). Answer with JSON only: {"unmet": ["..."]}, an empty list when everything is covered."""
 
 
@@ -1764,8 +1765,32 @@ CRITIC_UNREADABLE = ("The reviewer's reply could not be read, so the harness can
                      " Re-check each explicit ask in the task against your deliverables yourself.")
 
 
+def _critic_deliverables(deliverables: Collection[Deliverable]) -> str:
+  """Describe the active requirements within a fixed prompt budget."""
+  omitted = "[Additional deliverable details omitted.]"
+  remaining = 8000 - len(omitted)
+  lines = []
+  for d in deliverables:
+    entry = {"kind": d.kind}
+    if d.kind == "action":
+      entry["action"] = d.action
+    else:
+      entry["path"] = d.path
+      if d.sheet:
+        entry["sheet"] = d.sheet
+      if d.must_contain:
+        entry["must_contain"] = d.must_contain
+    line = json.dumps(entry, ensure_ascii=False)
+    if len(line) + 1 > remaining:
+      lines.append(omitted)
+      break
+    lines.append(line)
+    remaining -= len(line) + 1
+  return "\n".join(lines) or "(none)"
+
+
 class Critic:
-  """One fresh-context model call (no conversation history) per use.
+  """One fresh-context review (no main-agent history) per use.
 
   `ask` is an async callable(messages) -> text; in production it is a second
   agent_core.Agent's `complete(tool_choice="none")`, which keeps the base
@@ -1779,12 +1804,14 @@ class Critic:
     self.unreadable = False  # the last review ended on the conservative verdict
 
   async def review(self, instruction: str, report: GateReport | None,
-                   constraints: ConstraintRegister, answer: str) -> list[str]:
+                   constraints: ConstraintRegister, answer: str, *,
+                   deliverables: Collection[Deliverable] = ()) -> list[str]:
     self.calls += 1
     self.unreadable = False
     inspection = report.text() if report is not None else "The harness did not inspect the deliverables."
     body = (
-        f"TASK:\n{instruction}\n\nINSPECTION OF DELIVERABLES:\n{inspection}\n\n"
+        f"TASK:\n{instruction}\n\nDELIVERABLE LIST:\n{_critic_deliverables(deliverables)}\n\n"
+        f"INSPECTION OF DELIVERABLES:\n{inspection}\n\n"
         "CONSTRAINTS:\n"
         + json.dumps([dataclasses.asdict(c) | {"verdict": c.verdict()}
                       for c in constraints.items.values()])
@@ -2076,7 +2103,8 @@ class Harness:
               " deliverable), then answer again with your summary.")
     if self.critic is not None and self.critic.calls < self.level.critic_calls:
       try:
-        unmet = await self.critic.review(self.session.instruction, report, self.constraints, answer)
+        unmet = await self.critic.review(self.session.instruction, report, self.constraints, answer,
+                                        deliverables=self.gate.deliverables)
       except Exception as exc:  # pylint: disable=broad-exception-caught
         await self.session.log(f"pele: critic skipped ({type(exc).__name__})")
         return None
@@ -2168,7 +2196,8 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       fresh.finish_margin = self.finish_margin
       left = self.session.time_left()
       reserve = None if left is None else max(self.finish_margin, left - 900)
-      reply = await fresh.complete(tool_choice="none", reserve=reserve, head="")
+      # Preserve the main agent's saved answer if the reviewer stream is interrupted.
+      reply = await fresh.complete(tool_choice="none", reserve=reserve)
       return agent_core.visible(reply.text)
 
     async def run_tool(self, name, args):
