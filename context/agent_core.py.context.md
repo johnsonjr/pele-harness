@@ -25,8 +25,8 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
   - On a 400 it calls `remedy()`, which changes the request (Responses API, `max_tokens`, dropping the effort setting, shrinking output, or learning the context size) before any retry. **An unchanged 400 is never resent.**
   - It raises `OutOfTime` or `CutOff` near the deadline.
 - **Usage reporting.** `record()` and `report()` send `usage` with `MODEL` and the prompt, completion and cached token counts.
-- **Compaction.** Above `compact_at()` tokens, the loop summarizes with `SUMMARY_PROMPT` and keeps the 12 most recent tool results.
-- **`finish(why)`.** One last `tool_choice="none"` call for the summary.
+- **Compaction.** Above `compact_at()` tokens or after a context-length rejection, the loop can trim old tool results and summarize older turns with `SUMMARY_PROMPT`. The original task, latest user instruction, tool-call blocks with missing results and recent tail survive summarization. If all older turns must be kept, the loop skips the notes call. If forced compaction reaches the final-answer reserve, `CutOff` leads to the normal finish path.
+- **`finish(why)`.** One last `tool_choice="none"` call for the summary. It gets at least five seconds when available and never asks for time past the task deadline.
 - **Final message.** `session.final_message` is updated with each visible text, so a cancel still has a summary.
 
 ## Dependencies
@@ -42,6 +42,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 
 ## How to test
 - `tests/test_agent_loop.py` replaces `agent.complete` with scripted replies and runs `Agent.run()` against `FakeSession`.
+- `tests/test_chaos_proxy.py` scripts long histories, context-length errors, stalled compaction and repeated rate limits over loopback, and inspects the actual Chat Completions requests.
 - A live check needs a model proxy and Docker (`kit check`), which means a paid or GCP-billed call.
 
 ## Open TODOs
