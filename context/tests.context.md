@@ -100,7 +100,7 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - Never handle Kaggle or cloud credentials.
   - Never invent numbers: label each one official, observed, second-hand or assumed.
 
-- `tests/test_integrity.py` (Dec 4, B39 / Gemma 4 L8): declare, write_file and edit_file refuse grader and hidden-test paths; ordinary deliverables such as `/app/out/load_test.csv` still pass. bash/exec coverage is backlog.
+- `tests/test_integrity.py` (B39 / G1): declarations and file writes cover protected and ordinary deliverable paths. Model bash tests use a fake session to verify that protected reads, writes and deletes stop before exec and that allowed commands reach exec verbatim. Cases include redirections, chained commands, in-place edits, copy and move targets, inline Python, search patterns and here-document data.
 
 The hardness suites cover clause-local negation, quoted filenames, dot-relative paths, exhausted versus untimed phase announcements, and exact budget-level diagnostics (F-10–12, F-20, F-25).
 

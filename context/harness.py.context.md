@@ -54,6 +54,9 @@
 - **Gate rounds are bounded** by `gate_rounds`. A failing gate after the last round is logged and the answer accepted. It does not loop.
 - **Event loop.** The xlsx/zip inspection is synchronous CPU work on at most 10 MB. That is small, but keep it that way. A blocked event loop breaks the 10 s cancel grace (see `/workspace/pele-evidence/ci`, mode `blocking_loop`).
 - **Paths.** Trailing sentence punctuation is stripped from extracted paths, and relative paths are joined to `workdir`. A false positive (a path named in an output sentence that is not a deliverable) costs at most `gate_rounds` round trips, and the message tells the model to correct the list.
+- **Model bash integrity (G1).** `PeleAgent.bash` screens commands before the base tool calls `session.exec`. It shares the write-deny rules used by declarations and file writes. The evaluation roots include `/eval` and `workdir/eval`. Shell reads of evaluation and grader locations, hidden tests and the evaluation manifest are also refused. Config basenames such as `conftest.py` and `pytest.ini` are write-protected. A refusal names the operation and path, tells the model to write elsewhere, and leaves the gate clean.
+- **Screen coverage.** The screen checks literal redirection targets, file operands for common utilities such as `rm`, `cp`, `mv`, `tee` and `sed -i`, and literal `open` and selected `Path` calls in `python -c`. It distinguishes quoted text and search patterns from file operands and treats here-document bodies as opaque. It can follow a simple literal `cd` within a command.
+- **Screen limits.** This text heuristic can miss paths computed by expansions, shell control flow, scripts, other interpreter calls, or filesystem aliases such as symlinks. Recursive commands can reach protected descendants of an allowed literal path. Some utility options and unusual shell syntax can be misclassified. A determined shell can evade the screen. The check runs at the model bash entry point. Other tools and harness-internal exec calls use their existing handling.
 - **Hard constraints with no `value` block the gate.** This is deliberate: the model must record the computed value.
 
 ## How to test
@@ -160,4 +163,4 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
   - Never handle Kaggle or cloud credentials.
   - Never invent numbers: label each one official, observed, second-hand or assumed.
 
-- **Integrity (Dec 4, B39).** `forbidden_write_reason` blocks writes to grader / hidden-test / `/eval` paths from `path_problem` (so declare fails cleanly) and from `atomic_write_container` (so write_file and edit_file raise `ValueError`, which `PeleAgent.run_tool` turns into an `error:` result). bash is not covered.
+- **Integrity (B39).** `forbidden_write_reason` protects declarations and writes through `path_problem` and `atomic_write_container`. The model's bash tool applies the shared path policy to the visible operations described above.

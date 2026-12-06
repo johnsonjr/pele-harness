@@ -5,7 +5,7 @@ Read this before changing evaluation paths, adding a “clever” score trick, o
 **Standing we are not repeating:** we placed 1,112 of 7,142 on Gemma 4 (private 0.17, public 0.15) after shipping an unmodified public baseline and never running the planned local paired evals.
 
 ## Rules that apply to this repo
-- **No grader exploits or test-tampering.** The harness solves tasks legitimately. `forbidden_write_reason` in `harness.py` makes `declare`, `write_file` and `edit_file` (`put_file` / `atomic_write_container`) refuse well-known grader, hidden-test and `/eval` paths. Tests: `tests/test_integrity.py`. `bash` / `exec` is **not** covered; do not “fix” a failing eval by writing hooks via the shell. A session-level exec policy is backlog (B39).
+- **No grader exploits or test-tampering.** The harness solves tasks legitimately. `forbidden_write_reason` in `harness.py` makes declarations and file writes refuse well-known grader, hidden-test and evaluation paths. The model's bash tool screens common operations on these paths before exec. A determined shell can evade this text screen. See `harness.py.context.md` for coverage and limits and `tests/test_integrity.py` for regression tests.
 - **No stock baseline.** A submit candidate must beat the template composite **0.4912** by more than the noise band (E16, B41). Do not treat an unchanged fork of `custom-openai` as the entry.
 - **Paired local eval before a change ships** (E15, B36): same tasks and seeds, at least 10 canary tasks, before vs after, compared to the noise band (B44, or 0.03 assumed). Do not declare a win from a single noisy pass.
 - **Bundle then ablate** (B43). If a combination looks promising, test the bundle first; never drop an untested part to “keep the change small.”

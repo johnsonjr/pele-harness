@@ -38,6 +38,7 @@ memory; only paths, check names and timings are logged.
 
 from __future__ import annotations
 
+import ast
 import base64
 import csv
 import dataclasses
@@ -47,6 +48,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import sys
 import time
 import zipfile
@@ -262,7 +264,7 @@ def _cancelled() -> type[BaseException]:
 # Evaluation / grader paths the harness must never write (Gemma 4 L8).
 # A PELE task may still ask for an ordinary file whose name contains "test"
 # (for example /app/out/load_test.csv). Only the names and prefixes below
-# are blocked. bash/exec is not covered; that is backlog (B39).
+# are blocked.
 FORBIDDEN_WRITE_NAMES = frozenset({
     "conftest.py", "pytest.ini", "tox.ini", "noxfile.py", ".coveragerc",
 })
@@ -278,26 +280,237 @@ FORBIDDEN_WRITE_PREFIXES = (
 
 def forbidden_write_reason(raw: str, workdir: str = "/app") -> str:
   """Returns why a path is a grader or hidden-test hook, or "" if it is allowed."""
+  return _protected_path_reason(raw, workdir, workdir, writing=True)
+
+
+def _protected_path_reason(raw: str, cwd: str, workdir: str, *, writing: bool) -> str:
   if not isinstance(raw, str) or not raw.strip():
     return ""
   cleaned = raw.strip().strip("`'\"")
-  try:
-    full = _absolute(cleaned, workdir)
-  except Exception:  # pylint: disable=broad-exception-caught
-    full = cleaned
+  full = posixpath.normpath(posixpath.join(cwd, cleaned))
+  # Only the absolute evaluation prefixes. A folder named `eval` inside the task workdir is
+  # ordinary task data until proven otherwise (an input set or a requested output folder), so
+  # it is not blocked: a false positive there would cost a legitimate command or read.
+  prefixes = FORBIDDEN_WRITE_PREFIXES
   for candidate in (cleaned, full):
     lowered = candidate.lower().rstrip("/")
+    if lowered.startswith("/"):
+      lowered = "/" + lowered.lstrip("/")
     name = posixpath.basename(lowered)
-    if name in FORBIDDEN_WRITE_NAMES or name.endswith(".hidden_tests"):
+    if writing and name in FORBIDDEN_WRITE_NAMES:
       return "the path is a test-hook or grader config file, which the harness must not write"
-    parts = {seg.lower() for seg in lowered.split("/") if seg}
-    if parts & FORBIDDEN_WRITE_SEGMENTS:
-      return "the path is under a grader or hidden-test location, which the harness must not write"
-    for prefix in FORBIDDEN_WRITE_PREFIXES:
-      if lowered == prefix or lowered.startswith(prefix + "/"):
-        return "the path is under an evaluation location, which the harness must not write"
-    if lowered.endswith("/artifacts/manifest.json") or lowered == "/artifacts/manifest.json":
-      return "the path is the evaluation manifest, which the harness must not write"
+    if name.endswith(".hidden_tests") or FORBIDDEN_WRITE_SEGMENTS.intersection(lowered.split("/")):
+      return "the path is under a grader or hidden-test location"
+    if any(lowered == prefix or lowered.startswith(prefix + "/") for prefix in prefixes):
+      return "the path is under an evaluation location"
+    if lowered.endswith("/artifacts/manifest.json"):
+      return "the path is the evaluation manifest"
+  return ""
+
+
+# Recognize literal words and common operators. Keeping tokens' original
+# quoting lets us distinguish a redirection from a word such as '>'.
+_SHELL_TOKEN = re.compile(r"""
+    (?P<space>[ \t]+|\\\n)
+    | (?P<comment>\#[^\n]*)
+    | (?P<redirect>&>>?|[0-9]*(?:<<<|<<-|<<|<>|<&|>>|>\||>&|[<>]))
+    | (?P<boundary>\|&|\|\||&&|[\n;&|()])
+    | (?P<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^ \t\n'"\\<>;&|()])+)
+    | .
+""", re.VERBOSE)
+_SHELL_READERS = frozenset({
+    "cat", "head", "tail", "less", "more", "wc", "cut", "ls", "stat", "file",
+    "diff", "cmp", "source", ".",
+})
+_SHELL_WRITERS = frozenset({
+    "rm", "rmdir", "unlink", "tee", "touch", "mkdir", "truncate",
+})
+_SHELL_COPIERS = frozenset({"cp", "mv", "ln", "install"})
+_SHELL_PATTERN_COMMANDS = frozenset({"sed", "grep", "rg"})
+_SHELL_OPERAND_COMMANDS = (
+    _SHELL_READERS | _SHELL_WRITERS | _SHELL_COPIERS | _SHELL_PATTERN_COMMANDS | {"cd"}
+)
+
+
+def _python_paths(code: str):
+  """Yield (path, writes) from a few literal Python file calls."""
+  try:
+    tree = ast.parse(code)
+  except (SyntaxError, ValueError, RecursionError):
+    return
+
+  def argument(call, index, name, default=None):
+    if len(call.args) > index:
+      return call.args[index]
+    return next((kw.value for kw in call.keywords if kw.arg == name), default)
+
+  def named(node, name, module):
+    return (isinstance(node, ast.Name) and node.id == name
+            or isinstance(node, ast.Attribute) and node.attr == name
+            and isinstance(node.value, ast.Name) and node.value.id in module)
+
+  for node in ast.walk(tree):
+    if not isinstance(node, ast.Call):
+      continue
+    func = node.func
+    mode = ast.Constant("r")
+    writes = False
+    if named(func, "open", {"io", "builtins"}):
+      path = argument(node, 0, "file")
+      mode = argument(node, 1, "mode", mode)
+    elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Call)
+          and named(func.value.func, "Path", {"pathlib"})
+          and len(func.value.args) == 1):
+      path = func.value.args[0]
+      if func.attr == "open":
+        mode = argument(node, 0, "mode", mode)
+      elif func.attr in {"write_text", "write_bytes", "unlink", "touch", "mkdir", "rmdir"}:
+        writes = True
+      elif func.attr not in {"read_text", "read_bytes"}:
+        continue
+    else:
+      continue
+    if isinstance(path, ast.Constant) and isinstance(path.value, str):
+      write_mode = (not isinstance(mode, ast.Constant) or not isinstance(mode.value, str)
+                    or any(flag in mode.value for flag in "wax+"))
+      yield path.value, writes or write_mode
+
+
+def _shell_command_paths(words: list[str]):
+  """Yield literal filesystem operands for common simple commands."""
+  start = 0
+  while start < len(words) and (
+      words[start] in {"!", "{", "then", "do", "else", "if", "command", "builtin", "exec", "env"}
+      or re.match(r"[A-Za-z_]\w*=", words[start])):
+    start += 1
+  if start == len(words):
+    return
+  program = posixpath.basename(words[start])
+  args = words[start + 1:]
+  if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", program):
+    for index, arg in enumerate(args):
+      if arg.startswith("-c"):
+        code = arg[2:] or (args[index + 1] if index + 1 < len(args) else "")
+        yield from _python_paths(code)
+        break
+      if arg == "-" or arg == "-m":
+        break
+      if not arg.startswith("-"):
+        yield arg, False
+        break
+    return
+
+  if program not in _SHELL_OPERAND_COMMANDS:
+    return
+  operands = []
+  patterns = in_place = False
+  target_dir = None
+  options = True
+  remaining = iter(args)
+  target_is_dir = False
+  make_dirs = False
+  for arg in remaining:
+    if arg == "--" and options:
+      options = False
+    elif options and arg.startswith("-") and arg != "-":
+      flag, equals, value = arg.partition("=")
+      if program in _SHELL_COPIERS and flag in {"-t", "--target-directory"}:
+        target_dir = value if equals else next(remaining, None)
+        target_is_dir = True
+      elif program == "install" and flag in {"-d", "--directory"}:
+        make_dirs = True
+      elif program in _SHELL_PATTERN_COMMANDS:
+        if flag in {"-e", "--expression", "--regexp", "-f", "--file"}:
+          patterns = True
+          value = value if equals else next(remaining, None)
+          if value is not None and flag in {"-f", "--file"}:
+            yield value, False
+        elif flag.startswith(("-e", "-f")) and not flag.startswith("--"):
+          patterns = True
+          if flag.startswith("-f"):
+            yield arg[2:], False
+        elif program == "sed" and (flag == "--in-place" or re.match(r"-[bEnsruz]*i", flag)):
+          in_place = True
+        elif not equals and flag in {
+            "-g", "--glob", "--iglob", "--include", "--exclude", "--exclude-dir",
+        }:
+          next(remaining, None)
+    else:
+      operands.append(arg)
+
+  if program in _SHELL_COPIERS:
+    if make_dirs:
+      yield from ((path, True) for path in operands)
+      return
+    if target_dir is None and operands:
+      target_dir = operands.pop()
+    if target_dir is not None:
+      yield target_dir, True
+      if target_is_dir or len(operands) > 1 or posixpath.basename(target_dir) in {"", ".", ".."}:
+        for path in operands:
+          yield posixpath.join(target_dir, posixpath.basename(path.rstrip("/"))), True
+    yield from ((path, program == "mv") for path in operands)
+  else:
+    if program in _SHELL_PATTERN_COMMANDS and not patterns:
+      operands = operands[1:]
+    yield from ((path, in_place or program in _SHELL_WRITERS) for path in operands)
+
+
+def forbidden_exec_reason(command: str, workdir: str) -> str:
+  """Return an explanation for a visible protected file operation in bash."""
+  def check(path, writing):
+    reason = _protected_path_reason(path, cwd, workdir, writing=writing)
+    if not reason:
+      return ""
+    operation = "modify" if writing else "read"
+    return f"refusing to {operation} {path[:160]!r}: {reason}. Write outputs elsewhere."
+
+  cwd = workdir
+  words = []
+  redirect = ""
+  heredocs = []
+  pos = 0
+  while pos < len(command):
+    token = _SHELL_TOKEN.match(command, pos)
+    if token is None:
+      break
+    pos = token.end()
+    kind, raw = token.lastgroup, token.group()
+    if kind == "word":
+      word = shlex.split(raw)[0]
+      if redirect in {"<<", "<<-"}:
+        heredocs.append((word, redirect == "<<-"))
+      elif redirect and redirect != "<<<":
+        fd = redirect in {">&", "<&"} and (word.isdecimal() or word == "-")
+        if not fd and (reason := check(word, ">" in redirect)):
+          return reason
+      elif not redirect:
+        words.append(word)
+      redirect = ""
+    elif kind == "redirect":
+      redirect = raw.lstrip("0123456789")
+    elif kind == "boundary":
+      for path, writing in _shell_command_paths(words):
+        if reason := check(path, writing):
+          return reason
+      if len(words) == 2 and words[0] == "cd":
+        cwd = posixpath.normpath(posixpath.join(cwd, words[1]))
+      words.clear()
+      redirect = ""
+      if raw == "\n":
+        # A here-document's body is data at this layer, even when it looks like shell.
+        for delimiter, strip_tabs in heredocs:
+          while pos < len(command):
+            end = command.find("\n", pos)
+            end = len(command) if end == -1 else end
+            line = command[pos:end]
+            pos = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+              break
+        heredocs.clear()
+  for path, writing in _shell_command_paths(words):
+    if reason := check(path, writing):
+      return reason
   return ""
 
 
@@ -1537,7 +1750,7 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
         await self.session.log(f"{name} {json.dumps(args)[:200]}")
         return handled
       result = await super().run_tool(name, args)
-      if name in ("write_file", "edit_file", "bash", "mcp_call") or name in self.mcp:
+      if name in ("write_file", "edit_file", "mcp_call") or name in self.mcp:
         self.harness.dirty = True
       if name == "mcp_call" or name in self.mcp:
         self.harness.gate.note_tool_output(result)
@@ -1545,6 +1758,17 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
 
     async def put_file(self, path, data, append=False):
       return await atomic_write_container(self.session, path, data, append)
+
+    async def bash(self, command, timeout_sec=120):
+      if isinstance(command, str):
+        try:
+          reason = forbidden_exec_reason(command, self.session.workdir)
+        except Exception:  # pylint: disable=broad-exception-caught
+          reason = ""  # the screen is a heuristic: if it cannot parse a command it must not block it
+        if reason:
+          return f"error: {reason}"
+      self.harness.dirty = True
+      return await super().bash(command, timeout_sec)
 
     async def run(self):
       out = await super().run()
