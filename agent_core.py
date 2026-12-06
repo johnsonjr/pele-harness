@@ -44,7 +44,15 @@ import types
 from typing import Any
 
 import openai
-from harness import RequestLintError, check_chat_request, lint_chat_messages, request_lint_mode
+from harness import (
+    RequestLintError,
+    TOOL_ARGUMENTS_ERROR,
+    TOOL_NAME_RE,
+    check_chat_request,
+    lint_chat_messages,
+    parse_tool_arguments,
+    request_lint_mode,
+)
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
@@ -290,31 +298,24 @@ def parse_arguments(call: dict[str, Any]) -> dict[str, Any] | str:
   endpoints reject conversations containing malformed tool-call arguments.
 
   Args:
-    call: Tool-call dictionary with an `arguments` JSON string field.
+    call: Tool-call dictionary with an `arguments` object or JSON string field.
 
   Returns:
     The parsed arguments dictionary, or an error string for the model.
   """
 
-  def reject(constant):
-    raise ValueError(f"{constant} is not valid JSON")
-
+  raw = call["arguments"]
   try:
-    args = json.loads(call["arguments"] or "{}", parse_constant=reject)
-    if not isinstance(args, dict):
-      raise ValueError("the arguments must be a JSON object")
+    args = parse_tool_arguments("{}" if raw == "" else raw)
     call["arguments"] = (
-        json.dumps(args, ensure_ascii=False)
+        json.dumps(args, ensure_ascii=False, allow_nan=False)
         .encode("utf-8", "replace")
         .decode("utf-8")
     )
     return args
-  except ValueError as exc:
+  except (ValueError, TypeError, RecursionError):
     call["arguments"] = "{}"
-    return (
-        f"error: the arguments are not a valid JSON object ({exc}); send the"
-        " call again"
-    )
+    return f"error: {TOOL_ARGUMENTS_ERROR}"
 
 
 def unique_name(name: str, taken: Any) -> str:
@@ -685,9 +686,14 @@ class Reply:
     call = self.calls[key]
     call["id"] = call["id"] or call_id
     call["name"] = call["name"] or name
-    call["arguments"] += (
-        (getattr(function, "arguments", None) or "") if function else ""
-    )
+    arguments = getattr(function, "arguments", None)
+    if arguments is not None:
+      if not isinstance(arguments, str):
+        try:
+          arguments = json.dumps(arguments, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+          arguments = "null"  # keep malformed objects on the usual parse-error path
+      call["arguments"] += arguments
     call["extra"] = merged(call["extra"], extra_fields(part, CALL_FIELDS))
     if function:
       call["function_extra"] = merged(
@@ -715,7 +721,7 @@ class Reply:
       return True
     try:
       return isinstance(json.loads(call["arguments"]), dict)
-    except ValueError:
+    except (ValueError, RecursionError):
       return False
 
   def message(self) -> dict[str, Any]:
@@ -1601,11 +1607,11 @@ class Agent:
           "write_file": self.write_file,
           "edit_file": self.edit_file,
       }.get(name)
-      return (
-          clip(await handler(**args))
-          if handler
-          else f"error: there is no tool named {name}"
-      )
+      if handler:
+        return clip(await handler(**args))
+      if TOOL_NAME_RE.fullmatch(name):
+        return f"error: there is no tool named {name}; use a listed tool"
+      return "error: unknown tool name; use a listed tool"
     except taskbridge.TaskError as exc:
       return f"error: {exc}"
     except (

@@ -18,6 +18,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 - **Client.** `openai.AsyncOpenAI(max_retries=0, timeout=900)`. It uses Chat Completions, or the Responses API for gpt-6 or when the endpoint asks for it.
 - **Request lint.** All Chat Completions attempts go through `harness.lint_chat_messages()` before cache marking and `harness.check_chat_request()` afterward. This covers retries, compaction, the fresh critic and final summaries. Repairs apply to the request copy. The session gets one `pele: lint` line per repaired or rejected request. `RequestLintError` propagates before an SDK call. The Responses API uses its own request format.
 - **Tools.** `bash`, `read_file`, `write_file` and `edit_file`. MCP tools are added directly when they fit in 40,000 chars of JSON and the total stays at most 128 tools. Otherwise the model gets `mcp_find` and `mcp_call`.
+- **Tool argument decoding (R2-3).** The reply collector accepts object arguments as well as JSON text. The loop uses `harness.parse_tool_arguments` to decode them and stores strict JSON in the assistant history. Malformed calls get `{}` in history and a retry instruction as their tool result, including when JSON parsing exceeds the recursion limit.
 - **`Agent.complete(tool_choice="auto", reserve=None, head=None) -> Reply`.**
   - It streams the reply.
   - It retries 408, 409, 429, 5xx and connection errors with waits of (5, 15, 30, 60, 120) s, while time remains.

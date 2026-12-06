@@ -32,15 +32,17 @@
 
   `tests/conftest.py::FakeSession` implements the same surface.
 - **`Harness(session, level, critic=None, clock=time.monotonic)`** has these methods:
-  - `handle_tool(name, args) -> str | None`, which returns `None` for a tool name that is not `pele_*`;
+  - `handle_tool(name, args) -> str | None`, which dispatches registered PELE tools, reports misspelled `pele_*` names, and returns `None` for other tool names. Registered MCP tools still route to the base agent.
   - `after_tools() -> str | None`;
   - `before_finish(answer, margin_sec) -> str | None`. A non-`None` value is a user message that sends the model back to work.
 - **Tools added to the model** (`pele_tools()`, OpenAI function schema):
-  - `pele_declare_deliverables{deliverables:[{path, kind, sheet?, must_contain?, action?}]}`
+  - `pele_declare_deliverables{deliverables:[...]}`. Each file or folder has `path` with optional `kind`, `sheet` and a `must_contain` list of strings. Each action has `kind: "action"`, `action`, and optional `evidence`.
   - `pele_constraint{id, quantity?, comparator?, limit?, unit?, hard?, source_quote?, value?, tolerance?}`
   - `pele_check{name, args}`, which returns the checker's result as JSON or an `error: ...` string
   - `pele_gate_status{}`, which returns `PASS|FAIL` plus the report lines
   - `pele_record_action{action, evidence}`
+- **Tool arguments (R2-3).** PELE dispatch and declarations accept a dict or its JSON encoding. Invalid envelopes, unknown fields and malformed values return short, field-specific corrections. Checker inputs keep finite numeric strings and existing defaults for null optional numbers. Action recording needs non-empty strings. An evidence excerpt must fit within the 20,000 characters retained from each tool result.
+- **Declaration paths.** An invalid item leaves the previous list intact. Duplicate normalized paths (including slash aliases) and paths exceeding the Linux container limits of 255 UTF-8 bytes per component or 4095 UTF-8 bytes total are rejected. Unicode names are stored without case folding or Unicode normalization.
 - **System prompt.** `PELE_PROMPT` is appended to `agent_core.SYSTEM` through `Agent.system_extra`. `GATE_PROMPT` is appended when the gate is enabled.
 
 ## Canary switches

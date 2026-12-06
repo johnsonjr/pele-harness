@@ -42,6 +42,7 @@ from __future__ import annotations
 import ast
 import base64
 from collections import Counter
+from collections.abc import Collection
 import csv
 import dataclasses
 import io
@@ -1071,7 +1072,9 @@ class ConstraintRegister:
     fields = dataclasses.asdict(old) if old else {"id": cid}
     for key in ("quantity", "comparator", "unit", "source_quote"):
       if args.get(key) is not None:
-        fields[key] = str(args[key])
+        if problem := _tool_text_problem(key, args[key]):
+          raise ValueError(problem)
+        fields[key] = args[key]
     for key in ("limit", "value", "tolerance"):
       if args.get(key) is not None:
         fields[key] = _finite(args[key], key)
@@ -1100,7 +1103,10 @@ def _finite(raw: Any, key: str) -> float:
   """A finite float from a number or numeric string; a bool or non-finite value is an error."""
   if isinstance(raw, bool):
     raise ValueError(f"{key} must be a number, not a boolean")
-  value = float(raw)
+  try:
+    value = float(raw)
+  except (TypeError, ValueError, OverflowError):
+    raise ValueError(f"{key} must be a finite number") from None
   if not math.isfinite(value):
     raise ValueError(f"{key} must be finite")
   return value
@@ -1111,7 +1117,7 @@ def _strict_bool(raw: Any) -> bool:
     return raw
   if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
     return raw.strip().lower() == "true"
-  raise ValueError(f"hard must be true or false, not {raw!r}")
+  raise ValueError("hard must be true or false")
 
 
 def _num(args: dict[str, Any], key: str, *, min: float | None = None, positive: bool = False) -> float:
@@ -1149,8 +1155,8 @@ def _nums(args: dict[str, Any], key: str) -> list[float]:
 
 def check_compare(a):
   value, limit = _num(a, "value"), _num(a, "limit")
-  op = str(a.get("comparator", "<="))
-  if op not in COMPARATORS:
+  op = a.get("comparator", "<=")
+  if not isinstance(op, str) or op not in COMPARATORS:
     raise ValueError(f"comparator must be one of {list(COMPARATORS)}")
   tol = _opt(a, "tolerance", 0.0, min=0.0)
   return {"ok": COMPARATORS[op](value, limit, tol), "margin": limit - value}
@@ -1201,6 +1207,8 @@ def check_pump_affinity(a):
 def check_beam_ss_udl(a):
   """Simply supported beam, uniform load w over span L (consistent units)."""
   w, l = _num(a, "w"), _num(a, "span", positive=True)
+  if ("e" in a) != ("i" in a):
+    raise ValueError("supply both e and i for deflection, or omit both")
   out = {"m_max": w * l**2 / 8.0, "v_max": w * l / 2.0}
   if "e" in a and "i" in a:
     out["deflection_max"] = 5 * w * l**4 / (384.0 * _num(a, "e", positive=True) * _num(a, "i", positive=True))
@@ -1222,6 +1230,8 @@ def check_sum(a):
   out = {"sum": total, "count": len(values)}
   if "limit" in a:
     out.update(check_compare({**a, "value": total}))
+  elif "comparator" in a or "tolerance" in a:
+    raise ValueError("supply limit when using comparator or tolerance")
   return out
 
 
@@ -1255,25 +1265,25 @@ AMBIGUOUS_UNITS = {"mw": ("mW", "MW"), "mpa": ("mPa is not supported", "MPa"),
 TEMPERATURES = {"c": "c", "C": "c", "f": "f", "F": "f", "k": "k", "K": "k"}
 
 
-def _resolve_unit(raw: Any) -> str:
+def _resolve_unit(raw: Any, key: str) -> str:
   """Returns the canonical unit name or raises ValueError with a clear message."""
-  if not isinstance(raw, str):
-    raise ValueError(f"unit must be a string, not {type(raw).__name__}")
+  if not isinstance(raw, str) or not raw.strip():
+    raise ValueError(f"{key} must be a unit string")
   name = raw.strip()
   if name in UNITS or name in TEMPERATURES:
     return name
   if name in UNIT_ALIASES:
     return UNIT_ALIASES[name]
   if name in AMBIGUOUS_UNITS:
-    raise ValueError(f"ambiguous unit {name!r} (units are case-sensitive; did you mean"
+    raise ValueError(f"{key}: ambiguous unit {name!r} (units are case-sensitive; did you mean"
                      f" {' or '.join(AMBIGUOUS_UNITS[name])}?)")
-  raise ValueError(f"unknown unit {name!r} (units are case-sensitive); known: "
+  raise ValueError(f"{key}: unknown unit (units are case-sensitive); use one of "
                    f"{sorted(UNITS) + sorted(set(TEMPERATURES.values()))}")
 
 
 def check_unit_convert(a):
   value = _num(a, "value")
-  src, dst = _resolve_unit(a.get("from", "")), _resolve_unit(a.get("to", ""))
+  src, dst = _resolve_unit(a.get("from"), "from"), _resolve_unit(a.get("to"), "to")
   if src in TEMPERATURES and dst in TEMPERATURES:
     src, dst = TEMPERATURES[src], TEMPERATURES[dst]
     kelvin = {"c": value + 273.15, "f": (value - 32) * 5 / 9 + 273.15, "k": value}[src]
@@ -1305,7 +1315,7 @@ def run_checker(name: str, args: dict[str, Any]) -> str:
   """Runs one checker and returns its JSON result or an error string."""
   fn = CHECKERS.get(name) if isinstance(name, str) else None
   if fn is None:
-    return f"error: no checker {name!r}; available: {sorted(CHECKERS)}"
+    return f"error: no checker by that name; available: {', '.join(sorted(CHECKERS))}"
   if args is None:
     args = {}
   if not isinstance(args, dict):
@@ -1380,6 +1390,7 @@ class GateReport:
 
 
 MIN_EVIDENCE_CHARS = 3
+MAX_EVIDENCE_CHARS = 20000
 STALE_SLACK_SEC = 120  # container and harness clocks are compared only as a difference; allow some play
 ERROR_OUTPUT_RE = re.compile(r"\s*(?:error|exception|traceback|http\s*(?:4|5)\d\d)\b", re.I)
 
@@ -1420,7 +1431,7 @@ class CompletionGate:
     self.history: list[GateReport] = []  # failed observations are kept
 
   def note_tool_output(self, text: str) -> None:
-    self.tool_outputs.append(text[-20000:])
+    self.tool_outputs.append(text[-MAX_EVIDENCE_CHARS:])
     del self.tool_outputs[:-50]
 
   async def _observe(self, d: Deliverable) -> Observation:
@@ -1678,6 +1689,65 @@ GATE_PROMPT = """
 fails, you are sent back with the failures."""
 
 
+TOOL_ARGUMENTS_ERROR = "the arguments are not a valid JSON object; resend the call with an object"
+
+
+def parse_tool_arguments(raw: Any) -> dict[str, Any]:
+  """Accept a tool argument object or its JSON encoding."""
+  def reject_constant(_):
+    raise ValueError("non-JSON number")
+
+  try:
+    args = json.loads(raw, parse_constant=reject_constant) if isinstance(raw, str) else raw
+    if isinstance(args, dict):
+      return args
+  except (ValueError, RecursionError):
+    pass
+  raise ValueError(TOOL_ARGUMENTS_ERROR)
+
+
+def _unknown_argument(args: dict[str, Any], allowed: Collection[str], label: str = "argument") -> str:
+  for key in args:
+    if not isinstance(key, str):
+      return f"use string names for each {label}"
+    if key not in allowed:
+      # Keep feedback short even when the model puts file contents in a key.
+      preview = repr(key if len(key) <= 40 else key[:40] + "…")[:80]
+      return f"remove unknown {label} {preview}"
+  return ""
+
+
+def _tool_text_problem(key: str, value: Any, *, nonempty: bool = False) -> str:
+  if not isinstance(value, str) or (nonempty and not value.strip()):
+    return f"{key} must be a {'non-empty ' if nonempty else ''}string"
+  try:
+    value.encode("utf-8")
+  except UnicodeEncodeError:
+    return f"{key} must be valid UTF-8 text"
+  return ""
+
+
+def _evidence_problem(key: str, value: Any, *, required: bool = False) -> str:
+  if problem := _tool_text_problem(key, value, nonempty=required):
+    return problem
+  if len(value.strip()) > MAX_EVIDENCE_CHARS:
+    return f"{key} must be at most {MAX_EVIDENCE_CHARS} characters; quote a shorter tool result excerpt"
+  return ""
+
+
+def _declared_path_problem(raw: str, path: str, workdir: str) -> str:
+  if problem := path_problem(raw, workdir):
+    return problem
+  if posixpath.normpath(raw.strip().strip("`'\"")) == "." or not path.strip("/"):
+    return "the path is empty or the root"
+  encoded = path.encode("utf-8")
+  if len(encoded) > 4095:
+    return "keep the absolute path within 4095 UTF-8 bytes"
+  if any(len(part) > 255 for part in encoded.split(b"/")):
+    return "keep each path component within 255 UTF-8 bytes"
+  return ""
+
+
 class Harness:
   """Transport-free state and decisions shared by the agent hooks."""
 
@@ -1704,33 +1774,56 @@ class Harness:
     return self.clock() - self.start
 
   # --- tools
-  def declare(self, args: dict[str, Any]) -> str:
+  def declare(self, args: Any) -> str:
+    try:
+      args = parse_tool_arguments(args)
+    except ValueError as exc:
+      return f"error: {exc}"
+    if problem := _unknown_argument(args, ("deliverables",)):
+      return f"error: {problem}"
     items = args.get("deliverables")
     if not isinstance(items, list) or not items:
       return "error: deliverables must be a non-empty list"
     out = []
-    for item in items:
+    seen = {}
+    for i, item in enumerate(items):
+      field = f"deliverables[{i}]"
       if not isinstance(item, dict):
-        return "error: each deliverable is an object"
-      kind = str(item.get("kind") or ("folder" if str(item.get("path", "")).endswith("/") else "file"))
+        return f"error: {field} must be an object"
+      raw = item.get("path")
+      kind = item.get("kind", "folder" if isinstance(raw, str) and raw.endswith("/") else "file")
       if kind not in ("file", "folder", "action"):
-        return f"error: kind must be file, folder or action, not {kind!r}"
+        return f"error: {field}.kind must be 'file', 'folder' or 'action' (or omit it)"
       if kind == "action":
-        if not item.get("action"):
-          return "error: an action needs its 'action' description"
-        out.append(Deliverable("", "action", action=str(item["action"]),
-                               evidence=str(item.get("evidence") or ""), source="declared"))
+        if problem := _unknown_argument(item, ("kind", "action", "evidence")):
+          return f"error: {field}: {problem}"
+        action, evidence = item.get("action"), item.get("evidence", "")
+        if problem := _tool_text_problem(f"{field}.action", action, nonempty=True):
+          return f"error: {problem}"
+        if problem := _evidence_problem(f"{field}.evidence", evidence):
+          return f"error: {problem}"
+        out.append(Deliverable("", "action", action=action, evidence=evidence, source="declared"))
         continue
-      if not item.get("path") or not isinstance(item.get("path"), str):
-        return "error: a file or folder needs its path (a string)"
-      problem = path_problem(item["path"], self.session.workdir)
-      if problem:
-        return f"error: bad path {item['path']!r}: {problem}"
-      out.append(Deliverable(
-          _absolute(str(item["path"]), self.session.workdir), kind,
-          sheet=str(item.get("sheet") or ""),
-          must_contain=tuple(str(x) for x in item.get("must_contain") or ()),
-          source="declared"))
+      if problem := _unknown_argument(item, ("kind", "path", "sheet", "must_contain")):
+        return f"error: {field}: {problem}"
+      if not isinstance(raw, str) or not raw:
+        return f"error: {field}.path must be a non-empty string"
+      path = _absolute(raw, self.session.workdir)
+      if problem := _declared_path_problem(raw, path, self.session.workdir):
+        return f"error: {field}.path: {problem}; use a valid output path"
+      key = path.strip("/")
+      if key in seen:
+        return f"error: {field}.path duplicates deliverables[{seen[key]}].path; declare each path once"
+      seen[key] = i
+      sheet, required = item.get("sheet", ""), item.get("must_contain", [])
+      if problem := _tool_text_problem(f"{field}.sheet", sheet):
+        return f"error: {problem}"
+      if not isinstance(required, list) or any(not isinstance(text, str) for text in required):
+        return f"error: {field}.must_contain must be a list of strings"
+      for j, text in enumerate(required):
+        if problem := _tool_text_problem(f"{field}.must_contain[{j}]", text):
+          return f"error: {problem}"
+      out.append(Deliverable(path, kind, sheet=sheet, must_contain=tuple(required), source="declared"))
     self.gate.deliverables = out
     return "declared:\n" + "\n".join(
         f"- {d.kind} {d.path or d.action}" + (f" sheet={d.sheet}" if d.sheet else "") for d in out)
@@ -1757,18 +1850,43 @@ class Harness:
       await self.session.log(f"pele: first OK {path or '(action)'} at {self.log.first_ok[path]:.0f}s")
     return report
 
-  async def handle_tool(self, name: str, args: dict[str, Any]) -> str | None:
-    """Runs a pele_* tool; returns None for any other name."""
+  async def handle_tool(self, name: str, args: Any) -> str | None:
+    """Runs a PELE tool; returns None for tools handled by the base agent."""
+    if not isinstance(name, str) or not name:
+      return "error: use a tool name from the tool list"
+    if name not in PELE_TOOL_FIELDS:
+      return ("error: unknown PELE tool; use " + ", ".join(PELE_TOOL_FIELDS)
+              if name.startswith("pele_") else None)
     if name == "pele_declare_deliverables":
       return self.declare(args)
+    try:
+      args = parse_tool_arguments(args)
+    except ValueError as exc:
+      return f"error: {exc}"
+    if problem := _unknown_argument(args, PELE_TOOL_FIELDS[name]):
+      return f"error: {problem}"
     if name == "pele_constraint":
+      if problem := _tool_text_problem("id", args.get("id"), nonempty=True):
+        return f"error: {problem}"
       return self.constraint(args)
     if name == "pele_check":
-      return run_checker(str(args.get("name", "")), args.get("args") or {})
+      checker, inputs = args.get("name"), args.get("args")
+      if problem := _tool_text_problem("name", checker, nonempty=True):
+        return f"error: {problem}"
+      if not isinstance(inputs, dict):
+        return "error: args must be an object containing the checker inputs"
+      fields = CHECKER_FIELDS.get(checker)
+      if fields and (problem := _unknown_argument(inputs, fields, "checker argument")):
+        return f"error: {problem}; use: {', '.join(fields)}"
+      return run_checker(checker, inputs)
     if name == "pele_gate_status":
       return await self.gate_status()
     if name == "pele_record_action":
-      action, evidence = str(args.get("action", "")), str(args.get("evidence", ""))
+      action, evidence = args.get("action"), args.get("evidence")
+      if problem := _tool_text_problem("action", action, nonempty=True):
+        return f"error: {problem}"
+      if problem := _evidence_problem("evidence", evidence, required=True):
+        return f"error: {problem}"
       for d in self.gate.deliverables:
         if d.kind == "action" and d.action == action:
           d.evidence = evidence
@@ -1842,8 +1960,9 @@ class Harness:
 
 PELE_TOOLS_SPEC = [
     ("pele_declare_deliverables",
-     "Declare every deliverable the task asks for (replaces the harness's guess). Each item: {path, kind:"
-     " file|folder|action, sheet?, must_contain?, action?}.",
+     "Declare every deliverable the task asks for (replaces the harness's guess). Items are"
+     " {path, kind?: file|folder, sheet?: string, must_contain?: array of strings} or"
+     " {kind: action, action: string, evidence?: string}. Declare each path once.",
      ["deliverables"],
      {"deliverables": {"type": "array", "items": {"type": "object"}}}),
     ("pele_constraint",
@@ -1864,6 +1983,21 @@ PELE_TOOLS_SPEC = [
      ["action", "evidence"],
      {"action": {"type": "string"}, "evidence": {"type": "string"}}),
 ]
+PELE_TOOL_FIELDS = {name: props for name, _, _, props in PELE_TOOLS_SPEC}
+
+VOLTAGE_DROP_FIELDS = (
+    "current_a", "length_m", "r_ohm_per_km", "voltage_v", "x_ohm_per_km", "power_factor",
+)
+CHECKER_FIELDS = {
+    "compare": ("value", "limit", "comparator", "tolerance"),
+    "sum": ("values", "limit", "comparator", "tolerance"),
+    "voltage_drop_1ph": VOLTAGE_DROP_FIELDS,
+    "voltage_drop_3ph": VOLTAGE_DROP_FIELDS,
+    "pump_affinity": ("speed_old", "speed_new", "flow", "head", "power"),
+    "beam_ss_udl": ("w", "span", "e", "i"),
+    "present_worth": ("rate", "cash_flows"),
+    "unit_convert": ("value", "from", "to"),
+}
 
 
 def pele_tools(gate_enabled: bool = True) -> list[dict[str, Any]]:
@@ -1913,9 +2047,14 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
         return f"error: {type(exc).__name__}: {str(exc)[:300]}"
 
     async def _run_tool(self, name, args):
-      handled = await self.harness.handle_tool(name, args)
+      handled = None
+      if not isinstance(name, str) or name not in self.mcp:
+        handled = await self.harness.handle_tool(name, args)
       if handled is not None:
-        await self.session.log(f"{name} {json.dumps(args)[:200]}")
+        if handled.startswith("error: "):
+          await self.session.log(f"pele: rejected tool call: {handled[7:200]}")
+        else:
+          await self.session.log(f"{name} {json.dumps(args)[:200]}")
         return handled
       result = await super().run_tool(name, args)
       if name in ("write_file", "edit_file", "mcp_call") or name in self.mcp:
