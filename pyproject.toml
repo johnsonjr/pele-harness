@@ -26,4 +26,4 @@ skip_covered = false
 [tool.mutmut]
 source_paths = ["harness.py"]
 tests_dir = ["tests/"]
-also_copy = ["agent_core.py", "taskbridge.py", "serve.py", "submission.yaml", "requirements.txt"]
+also_copy = ["agent_core.py", "taskbridge.py", "serve.py", "submission.yaml", "requirements.txt", "tools/"]

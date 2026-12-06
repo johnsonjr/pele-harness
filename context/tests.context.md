@@ -37,6 +37,7 @@ Result on Dec 3 (observed): 25 passed.
   - Dec 5 evening, `scripts/test.sh --flake 3` (Hypothesis `ci` profile): identical outcomes x3 (614 passed, 0 xfail each).
   - `harness.py` coverage Dec 5 evening: 913/959 lines (94.3%), 357/388 branches (92.0%).
   - Mutation Dec 5 evening (mutmut, whole `harness.py`, 3,122 mutants): 2,072 killed + 6 timeouts, 1,034 survived, 10 with no tests: 66.4% killed (66.6% counting timeouts). Scope is the whole file, as in the afternoon run (2,032/3,088 = 65.8%). The Dec 3 figure (67.1%) covered selected functions only.
+  - Dec 5 night, Codex grind round 1 (g4 inspect_bytes tests, g3 chaos proxy, g1 exec screen, g2 request linter, g5 canary switches/tool): 957 tests, 957 passed. `--flake 3`: identical x3. Coverage `harness.py` 96% (1267 statements, 37 missed; branch-inclusive). Mutation (mutmut, whole `harness.py`, 3,997 mutants): 3,205 killed + 14 timeouts, 778 survived: 80.2% killed (80.5% with timeouts), up from 66.4%. Biggest survivor clusters: `_shell_command_paths` (116), `Harness.declare` (54), `_python_paths` (44), `build_agent` (39), `Harness.handle_tool` (37). `pyproject` mutmut `also_copy` now includes `tools/`.
   - `harness.py` coverage: 94% lines, 88% branches.
   - Mutation score on the checkers and gate: 67.1% (695 of 1,036 mutants killed).
 - **Strict xfail rule.** A finding's test is `xfail(strict=True)`. When the code is fixed it turns into XPASS, which fails the run, so remove the marker in the same commit as the fix.

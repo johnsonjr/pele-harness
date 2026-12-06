@@ -191,3 +191,14 @@ All 25 findings are now FIXED (0 WONTFIX, 0 open). F-13, F-15 and F-24 were fixe
 | Mutation (`harness.py`, whole file) | 2032/3088 killed, plus 6 timeouts (65.8%; 66.0% with timeouts); 1040 survived, 10 no tests | 2072/3122 killed, plus 6 timeouts (66.4%; 66.6% with timeouts); 1034 survived, 10 no tests. Scope is the whole file, same as batch 2. |
 
 CI: https://github.com/johnsonjr/pele-harness/actions/runs/47567220502 (batch 3, green).
+
+### Codex grind round 1 (Dec 5 night; no new findings, reviewed patches)
+| Item | Commit | Outcome |
+|---|---|---|
+| g4 inspect_bytes exact-verdict tests | `df86358` | Landed as drafted (tests only). |
+| g3 loopback chaos proxy (B16) | `52fcd39` | Landed as drafted (tests only). |
+| g1 exec screen (B39) | `9d8a4e4` | Reworked: screen fails open on any exception; the `<workdir>/eval` rule was dropped (a folder named eval inside the workdir may be task data); ordinary-command corpus and fail-open tests added. |
+| g2 request linter (B09) | `731d926` | Reworked: new `PELE_REQUEST_LINT` = `repair` (default: logged repairs, warn and send unchanged on the rest) / `strict` (Codex's raise) / `off`. |
+| g5 canary switches + `tools/canary_compare.py` | `c20d98d` | Landed as drafted (switches default on, tool offline). |
+
+After round 1: 957 passed, 0 xfail; flake x3 identical; `harness.py` coverage 96%; mutation 3,205 killed + 14 timeouts of 3,997 (80.5%), up from 66.4%.
