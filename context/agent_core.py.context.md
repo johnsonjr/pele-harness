@@ -8,6 +8,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 3. `async after_tools() -> str | None`, called after each round of tool results. Its text is appended to the last tool message, after `[N minutes left]`.
 4. `async before_finish(answer) -> str | None`, called when the model answers with visible text and no tool call. A returned string is appended as a user message and the loop continues.
 5. The `__main__` block was removed; `serve.py` is the entry point now.
+6. The harness overrides `complete_work(head)` and `work_reserve()` to give P5 a tool-capable turn after a slow reply or compaction. The base agent defaults to its usual summary reserve.
 
 `put_file(path, data, append)` is used by `write_file` and `edit_file`. Its default is `session.write_file`. `Agent.stream()` applies the B09 request linter before the Chat Completions SDK call.
 
@@ -26,7 +27,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
   - It raises `OutOfTime` or `CutOff` near the deadline.
 - **Usage reporting.** `record()` and `report()` send `usage` with `MODEL` and the prompt, completion and cached token counts.
 - **Compaction.** Above `compact_at()` tokens or after a context-length rejection, the loop can trim old tool results and summarize older turns with `SUMMARY_PROMPT`. The original task, latest user instruction, tool-call blocks with missing results and recent tail survive summarization. If all older turns must be kept, the loop skips the notes call. If forced compaction reaches the final-answer reserve, `CutOff` leads to the normal finish path.
-- **`finish(why)`.** One last `tool_choice="none"` call for the summary. It gets at least five seconds when available and never asks for time past the task deadline.
+- **`finish(why)`.** One last `tool_choice="none"` call for the summary. Its deadline leaves twice the harness's handoff margin for stream cleanup, handler return and the evaluator's `done` frame.
 - **Final message.** `session.final_message` is updated with each visible text, so a cancel still has a summary.
 
 ## Dependencies

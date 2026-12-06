@@ -814,6 +814,9 @@ class StreamCut(openai.OpenAIError):  # pylint: disable=g-bad-exception-name
 class Agent:
   """Manages the conversation, tool execution, and context compaction loop."""
 
+  finish_fraction = 0.25
+  handoff_margin = 0.0
+
   def __init__(self, session: taskbridge.Session):
     self.session = session
     self.tools = list(TOOLS)
@@ -866,6 +869,13 @@ class Agent:
     del answer
     return None
 
+  def work_reserve(self) -> float:
+    """Seconds to reserve when making a work or compaction request."""
+    return self.finish_margin
+
+  async def complete_work(self, head: str) -> Reply:
+    return await self.complete(head=head)
+
   async def run(self) -> str:
     """Runs the agent tool-calling loop until the task is complete.
 
@@ -875,11 +885,11 @@ class Agent:
     mcp = await self.connect_mcp()
     left = self.session.time_left()
     # time kept for the final summary: FINISH_MARGIN_SEC, or a quarter of a
-    # short task's time
+    # short task's time (the harness can allocate a smaller share).
     self.finish_margin = (
         FINISH_MARGIN_SEC
         if left is None
-        else min(FINISH_MARGIN_SEC, max(left, 0) / 4)
+        else min(FINISH_MARGIN_SEC, max(left, 0) * self.finish_fraction)
     )
     self.messages = [
         {
@@ -900,7 +910,7 @@ class Agent:
       if left is not None and left < self.finish_margin:
         return await self.finish("Time is almost up.")
       try:
-        reply = await self.complete(head=head)
+        reply = await self.complete_work(head)
       except OutOfTime:
         return await self.finish(
             "Time is almost up, and the model is not answering."
@@ -991,9 +1001,11 @@ class Agent:
         ),
     })
     left = self.session.time_left()
-    # Give the summary at least 5 seconds when the task still has that much.
+    # Leave time to unwind the stream and return the answer before handoff.
     reserve = (
-        0 if left is None else max(0, left - max(5, taskbridge.time_share(left, 30)))
+        0 if left is None else max(
+            2 * self.handoff_margin, left - max(5, taskbridge.time_share(left, 30))
+        )
     )
     try:
       text = visible(
@@ -1821,7 +1833,7 @@ class Agent:
       notes = await self.stream(
           self.messages[:cut] + [{"role": "user", "content": SUMMARY_PROMPT}],
           "none",
-          self.finish_margin,
+          self.work_reserve(),
       )
     except (openai.APIError, StreamCut, asyncio.TimeoutError) as exc:
       await self.session.log(

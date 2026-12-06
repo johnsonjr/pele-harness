@@ -32,13 +32,13 @@ TASK = {"type": "task", "protocol": 1, "session": "offline-e2e", "workdir": "/ap
 
 
 @asynccontextmanager
-async def entry_point(model_url):
+async def entry_point(model_url, budget_level):
   with socket.socket() as reservation:
     reservation.bind(("127.0.0.1", 0))
     port = reservation.getsockname()[1]
   # A clean environment keeps the child independent of local proxy and model settings.
   env = {"PORT": str(port), "MODEL_NAME": MODEL, "MODEL_BASE_URL": model_url,
-         "PELE_BUDGET_LEVEL": "L0", "PELE_REQUEST_LINT": "strict"}
+         "PELE_BUDGET_LEVEL": budget_level, "PELE_REQUEST_LINT": "strict"}
   if "COVERAGE_PROCESS_CONFIG" in os.environ:
     env["COVERAGE_PROCESS_CONFIG"] = os.environ["COVERAGE_PROCESS_CONFIG"]
   proc = await asyncio.create_subprocess_exec(
@@ -100,11 +100,14 @@ def exec_result(output=""):
 
 
 class Evaluator:
-  def __init__(self, *, files=None, instruction=TASK["instruction"], fail_exec=False, cancel=False):
+  def __init__(self, *, files=None, instruction=TASK["instruction"], fail_exec=False,
+               cancel=False, budget=600, withhold=None):
     self.files = dict(files or {})
     self.instruction = instruction
     self.fail_exec = fail_exec
     self.cancel = cancel
+    self.budget = budget
+    self.withhold = withhold
     self.requests = []
     self.logs = []
 
@@ -130,7 +133,8 @@ class Evaluator:
     return exec_result(f"1000\n1000|regular file|{REPORT}\n")
 
   async def run(self, reader, writer):
-    await send_json(writer, {**TASK, "instruction": self.instruction})
+    limits = {**TASK["limits"], "agent_timeout_sec": self.budget}
+    await send_json(writer, {**TASK, "instruction": self.instruction, "limits": limits})
     while True:
       frame = await recv_json(reader)
       if frame["type"] == "done":
@@ -147,7 +151,7 @@ class Evaluator:
           assert len(self.requests) == 1
           assert frame["type"] == "exec" and frame["command"] == PROBE
           await send_json(writer, {"type": "cancel", "reason": "timeout"})
-        else:
+        elif frame["type"] != self.withhold:
           await send_json(writer, {"type": "result", "id": frame["id"], **self.tool_result(frame)})
 
 
@@ -159,10 +163,11 @@ WRITE = tool("write_file", path="report.json", content=REPORT_BYTES.decode())
 DECLARE = tool("pele_declare_deliverables", deliverables=[{"path": "report.json", "must_contain": ["42"]}])
 
 
-async def run_task(evaluator, *steps):
+async def run_task(evaluator, *steps, budget_level="L0"):
   with ChaosProxy(*steps) as proxy:
-    async with asyncio.timeout(6), entry_point(proxy.base_url) as port, evaluator_socket(port) as ws:
-      answer = await evaluator.run(*ws)
+    async with asyncio.timeout(6), entry_point(proxy.base_url, budget_level) as port, evaluator_socket(port) as ws:
+      async with asyncio.timeout(evaluator.budget):
+        answer = await evaluator.run(*ws)
     requests = proxy.requests
   assert len(requests) == len(steps)
   for request in requests:
@@ -229,3 +234,40 @@ async def test_serve_cancel_releases_pending_exec_and_keeps_visible_text():
 
   assert answer == partial
   assert evaluator.files == {}
+
+
+async def test_serve_writes_in_finalize_and_sends_done_before_a_stalled_summary():
+  evaluator = Evaluator(instruction=f"Write the result to {REPORT}.", budget=2.4)
+  answer, requests = await run_task(
+      evaluator, Completion("Work arrived too late", delay=4), WRITE,
+      Completion("Finalize arrived too late", delay=4), Completion("Summary arrived too late", delay=4),
+      budget_level="L1")
+
+  assert evaluator.files == {REPORT: REPORT_BYTES}
+  assert answer.splitlines()[-1] == f"- OK   {REPORT}: json, {len(REPORT_BYTES)} bytes"
+  assert [request["tool_choice"] for request in requests] == ["auto", "auto", "auto", "none"]
+  phase_prompt = requests[1]["messages"][-1]["content"][0]["text"]
+  assert phase_prompt.startswith("[PHASE P5 FINALIZE:")
+  assert last_tool_result(requests[2]).startswith(f"report.json now holds {len(REPORT_BYTES)} bytes")
+  assert "pele: gate skipped (too little time remaining)" in evaluator.logs
+  assert "pele: critic skipped (too little time remaining)" in evaluator.logs
+
+
+async def test_serve_logs_gate_and_critic_skips_with_too_little_time_for_review():
+  evaluator = Evaluator(instruction=f"Write the result to {REPORT}.", budget=1.2)
+  final = "The result is 42."
+  answer, _ = await run_task(evaluator, Completion(final, delay=0.7), budget_level="L1")
+
+  assert answer == final
+  assert evaluator.requests == []
+  assert "pele: gate skipped (too little time remaining)" in evaluator.logs
+  assert "pele: critic skipped (too little time remaining)" in evaluator.logs
+
+
+async def test_serve_sends_done_when_the_evaluator_leaves_a_tool_unanswered():
+  evaluator = Evaluator(budget=0.8, withhold="exec")
+  partial = "The calculation is in progress."
+  answer, _ = await run_task(evaluator, tool("bash", command=PROBE, text=partial))
+
+  assert answer == partial
+  assert [request["type"] for request in evaluator.requests] == ["exec"]
