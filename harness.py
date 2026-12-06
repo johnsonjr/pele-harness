@@ -40,6 +40,7 @@ memory; only paths, check names and timings are logged.
 from __future__ import annotations
 
 import ast
+import asyncio
 import base64
 from collections import Counter
 from collections.abc import Collection
@@ -282,6 +283,7 @@ class Phase:
 
 
 PROBE_CAP_SEC = 300  # P0 lasts at most 5 minutes
+REPAIR_MARGIN_SEC = 120  # Keep time to act on a gate or critic verdict.
 PHASES = (
     Phase(
         "P0_probe",
@@ -2030,16 +2032,21 @@ class Harness:
     return None
 
   # --- hooks
-  async def after_tools(self) -> str | None:
-    notes = []
+  async def phase_note(self) -> str | None:
     phase = self.phases.advance(self.elapsed())
     if phase is not None:
       await self.session.log(f"pele: phase {phase.name} at {self.elapsed():.0f}s")
-      notes.append(f"[{phase.directive}]")
+      return f"[{phase.directive}]"
+    return None
+
+  async def after_tools(self, work_reserve: float = 0) -> str | None:
+    note = await self.phase_note()
+    notes = [note] if note else []
     if (self.gate_enabled and self.dirty and self.gate.deliverables
         and self.elapsed() - self.last_gate >= self.level.gate_poll_sec):
-      report = await self.run_gate()
-      if not report.passed and phase is not None and phase.name in ("P4_verify", "P5_finalize"):
+      report = await self.check_gate_in_time(work_reserve)
+      if (report is not None and not report.passed and note
+          and self.phases.current.name in ("P4_verify", "P5_finalize")):
         notes.append("[Gate check]\n" + report.text())
     return "\n".join(notes) or None
 
@@ -2059,11 +2066,37 @@ class Harness:
       lines.append("Constraints: " + ", ".join(f"{cid} {v}" for cid, v in verdicts.items()))
     return "\n".join(lines)
 
-  async def before_finish(self, answer: str, margin_sec: float) -> str | None:
+  def seconds_for_review(self, margin_sec: float) -> float | None:
     left = self.session.time_left()
-    if left is not None and left < margin_sec:
-      return None  # no time for another round
-    report = await self.run_gate() if self.gate_enabled else None
+    return None if left is None else left - margin_sec
+
+  async def skip_review_if_late(self, margin_sec: float) -> bool:
+    window = self.seconds_for_review(margin_sec)
+    if window is None or window >= 0:
+      return False
+    if self.gate_enabled:
+      await self.session.log("pele: gate skipped (too little time remaining)")
+    if self.critic is not None and self.critic.calls < self.level.critic_calls:
+      await self.session.log("pele: critic skipped (too little time remaining)")
+    return True
+
+  async def check_gate_in_time(self, margin_sec: float) -> GateReport | None:
+    window = self.seconds_for_review(margin_sec)
+    if window is None or window >= 0:
+      timer = asyncio.timeout(window)
+      try:
+        async with timer:
+          return await self.run_gate()
+      except TimeoutError:
+        if not timer.expired():
+          raise
+    await self.session.log("pele: gate skipped (too little time remaining)")
+    return None
+
+  async def before_finish(self, answer: str, margin_sec: float) -> str | None:
+    if await self.skip_review_if_late(margin_sec):
+      return None
+    report = await self.check_gate_in_time(margin_sec) if self.gate_enabled else None
     if report is not None and not report.passed:
       if self.gate_rounds >= self.level.gate_rounds:
         await self.session.log("pele: gate still failing; out of gate rounds")
@@ -2075,10 +2108,17 @@ class Harness:
               + "\nFix them (or correct the list with pele_declare_deliverables if a path is not a"
               " deliverable), then answer again with your summary.")
     if self.critic is not None and self.critic.calls < self.level.critic_calls:
+      window = self.seconds_for_review(margin_sec)
+      if (self.gate_enabled and report is None) or (window is not None and window <= 0):
+        await self.session.log("pele: critic skipped (too little time remaining)")
+        return None
+      timer = asyncio.timeout(window)
       try:
-        unmet = await self.critic.review(self.session.instruction, report, self.constraints, answer)
+        async with timer:
+          unmet = await self.critic.review(self.session.instruction, report, self.constraints, answer)
       except Exception as exc:  # pylint: disable=broad-exception-caught
-        await self.session.log(f"pele: critic skipped ({type(exc).__name__})")
+        reason = "too little time remaining" if timer.expired() else type(exc).__name__
+        await self.session.log(f"pele: critic skipped ({reason})")
         return None
       if self.critic.unreadable:
         await self.session.log(
@@ -2154,11 +2194,16 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
   class PeleAgent(agent_core.Agent):
     """The base tool loop plus the harness hooks."""
 
+    # Split the final phase between tool-capable finalization and the summary.
+    finish_fraction = (1 - PHASES[-2].end_share) / 2
+
     def __init__(self, session):
       super().__init__(session)
       lvl = level or budget_level()
       critic = Critic(self._critic_ask) if lvl.critic_calls else None
       self.harness = Harness(session, lvl, critic)
+      total = self.harness.phases.total
+      self.handoff_margin = min(1, max(0, total) * 0.02) if total is not None else 0
       self.tools += pele_tools(self.harness.gate_enabled)
       self.system_extra = PELE_PROMPT + (GATE_PROMPT if self.harness.gate_enabled else "")
 
@@ -2170,6 +2215,29 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       reserve = None if left is None else max(self.finish_margin, left - 900)
       reply = await fresh.complete(tool_choice="none", reserve=reserve, head="")
       return agent_core.visible(reply.text)
+
+    def work_reserve(self):
+      phases = self.harness.phases
+      finalize_at = phases.ends_at(PHASES[-2])
+      if finalize_at is not None and self.harness.elapsed() < finalize_at:
+        return max(self.finish_margin, phases.total - finalize_at)
+      return self.finish_margin
+
+    async def complete_work(self, head):
+      finalize_at = self.harness.phases.ends_at(PHASES[-2])
+      if finalize_at is not None and (until_finalize := finalize_at - self.harness.elapsed()) > 0:
+        timer = asyncio.timeout(until_finalize)
+        try:
+          async with timer:
+            return await self.complete(head=head)
+        except TimeoutError:
+          if not timer.expired():
+            raise
+        # A slow work turn crossed into P5. Give the model a turn to save files.
+      if self.harness.phases.phase_at(self.harness.elapsed()) is PHASES[-1]:
+        if note := await self.harness.phase_note():
+          self.messages.append({"role": "user", "content": note})
+      return await self.complete(head=head)
 
     async def run_tool(self, name, args):
       try:
@@ -2221,10 +2289,14 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       return out
 
     async def after_tools(self):
-      return await self.harness.after_tools()
+      return await self.harness.after_tools(self.work_reserve())
+
+    async def finish(self, why):
+      await self.harness.skip_review_if_late(self.finish_margin + REPAIR_MARGIN_SEC)
+      return await super().finish(why)
 
     async def before_finish(self, answer):
-      return await self.harness.before_finish(answer, self.finish_margin + 120)
+      return await self.harness.before_finish(answer, self.finish_margin + REPAIR_MARGIN_SEC)
 
   return PeleAgent(session)
 
@@ -2235,12 +2307,23 @@ async def solve(session: Any) -> str:
   print(f"pele-harness: workdir {session.workdir}, level {level.name},"
         f" model {os.environ.get('MODEL_NAME', '')}", file=sys.stderr)
   agent = build_agent(session, level)
+  left = session.time_left()
+  timer = asyncio.timeout(None if left is None else left - agent.handoff_margin)
   try:
-    return await agent.run()
-  finally:
-    try:
-      summary = agent.harness.log.summary()
-      summary["gate_rounds"] = agent.harness.gate_rounds
-      await session.log("pele: artifact log " + json.dumps(summary))
-    except Exception:  # pylint: disable=broad-exception-caught
-      pass
+    async with timer:
+      try:
+        answer = await agent.run()
+        session.final_message = answer
+        return answer
+      finally:
+        if not timer.expired():
+          try:
+            summary = agent.harness.log.summary()
+            summary["gate_rounds"] = agent.harness.gate_rounds
+            await session.log("pele: artifact log " + json.dumps(summary))
+          except Exception:  # pylint: disable=broad-exception-caught
+            pass
+  except TimeoutError:
+    if not timer.expired():
+      raise
+    return session.final_message or agent.harness.fallback_summary()

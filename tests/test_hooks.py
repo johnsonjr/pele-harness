@@ -67,6 +67,58 @@ def test_critic_once_and_failure_tolerated():
   assert asyncio.run(h2.before_finish("answer", 60)) is None
 
 
+async def test_critic_rechecks_time_after_gate_passes(monkeypatch):
+  s = FakeSession(TASK, files={"/app/out/schedule.xlsx": make_xlsx({"S": [["1"]]})}, time_left=61)
+  exec_file_check = s.exec
+
+  async def stat_and_spend_time(*args, **kwargs):
+    result = await exec_file_check(*args, **kwargs)
+    s._left = 59
+    return result
+
+  async def ask(_messages):
+    pytest.fail("critic should not start after the gate spent its review time")
+
+  monkeypatch.setattr(s, "exec", stat_and_spend_time)
+  h = harness.Harness(s, harness.budget_level("L1"), harness.Critic(ask))
+  assert await h.before_finish("answer", 60) is None
+  assert h.gate.history[-1].passed is True
+  assert h.critic.calls == 0
+  assert s.logs[-1] == "pele: critic skipped (too little time remaining)"
+
+
+async def test_polling_gate_cannot_spend_the_work_reserve(monkeypatch):
+  s = FakeSession(TASK, time_left=1.03)
+  calls = []
+
+  async def stalled_read(path):
+    calls.append(path)
+    await asyncio.Event().wait()
+
+  monkeypatch.setattr(s, "read_result", stalled_read)
+  h = harness.Harness(s, harness.budget_level("L1"))
+  h.dirty = True
+  async with asyncio.timeout(0.5):
+    assert "[PHASE P0 PROBE:" in await h.after_tools(work_reserve=1)
+  assert calls == ["/app/out/schedule.xlsx"]
+  assert h.gate.history == []
+  assert s.logs[-1] == "pele: gate skipped (too little time remaining)"
+
+
+async def test_running_critic_cannot_spend_the_repair_reserve():
+  s = FakeSession(TASK, files={"/app/out/schedule.xlsx": make_xlsx({"S": [["1"]]})}, time_left=1.03)
+
+  async def stalled_review(_messages):
+    await asyncio.Event().wait()
+
+  critic = harness.Critic(stalled_review)
+  h = harness.Harness(s, harness.budget_level("L1"), critic)
+  async with asyncio.timeout(0.5):
+    assert await h.before_finish("answer", 1) is None
+  assert h.gate.history[-1].passed and critic.calls == 1
+  assert s.logs[-1] == "pele: critic skipped (too little time remaining)"
+
+
 def test_parse_critic():
   assert harness.parse_critic('noise {"unmet": ["a", "b"]} tail') == ["a", "b"]
   assert harness.parse_critic("nothing") is None  # unreadable is not "nothing unmet" (F-23)

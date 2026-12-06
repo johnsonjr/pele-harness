@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import openai
 import pytest
@@ -107,14 +108,35 @@ async def test_transient_failure_retries_current_turn(monkeypatch, fault):
 
 async def test_slow_response_leaves_time_to_request_a_final_summary(monkeypatch):
   answer, requests, _ = await run_agent(
-      monkeypatch, Completion("Too late", delay=4), Completion(FINAL),
+      monkeypatch, Completion("Too late", delay=4), Completion(delay=4), Completion(FINAL),
   )
 
   assert answer == FINAL
-  work, summary = requests
-  assert work["tool_choice"] == "auto"
+  work, finalize, summary = requests
+  assert work["tool_choice"] == finalize["tool_choice"] == "auto"
+  assert finalize["messages"][-1]["content"].startswith("[PHASE P5 FINALIZE")
   assert summary["tool_choice"] == "none"
   assert summary["messages"][-1]["content"].startswith("Time is almost up.")
+
+
+async def test_phase_directives_follow_elapsed_budget(monkeypatch):
+  budget = 2.4
+  monkeypatch.setattr(harness, "PROBE_CAP_SEC", 0.05)  # Give P1 a window in a short task.
+  rounds = [replace(step, delay=delay)
+            for step, delay in zip(tool_rounds(), (0.12, 0.43, 0.68, 0.51))]
+  answer, requests, frames = await run_agent(
+      monkeypatch, *rounds, Completion(delay=4), Completion(FINAL), budget=budget,
+  )
+  assert answer == FINAL
+  phases = ["P1 PLAN", "P2 DRAFT", "P3 OPTIMIZE", "P4 VERIFY", "P5 FINALIZE"]
+  for request, phase in zip(requests[1:], phases, strict=True):
+    content = request["messages"][-1]["content"]
+    assert f"[PHASE {phase}:" in content
+    assert all(f"[PHASE {other}:" not in content for other in phases if other != phase)
+  assert [frame["text"].split()[2] for frame in frames
+          if frame.get("text", "").startswith("pele: phase ")] == [
+      "P1_plan", "P2_draft", "P3_optimize", "P4_verify", "P5_finalize",
+  ]
 
 
 async def test_retry_that_cannot_fit_leaves_a_fallback_final_message(monkeypatch):
@@ -292,17 +314,21 @@ async def test_compaction_timeout_still_returns_a_final_message(monkeypatch, for
   monkeypatch.setattr(agent_core, "COMPACT_AT_TOKENS", threshold)
   fault = [OVERFLOW] if force else []
   answer, requests, frames = await run_agent(
-      monkeypatch, *rounds, *fault, Completion(NOTES, delay=3), Completion(), budget=1.2,
+      monkeypatch, *rounds, *fault, Completion(NOTES, delay=3),
+      Completion(delay=3), Completion(), budget=1.2,
   )
 
   assert answer.startswith("Final status (written by the harness:")
-  *work, notes, final = requests
+  *work, notes, finalize, final = requests
   assert len(work) == len(rounds) + len(fault)
   assert notes["tool_choice"] == final["tool_choice"] == "none"
   assert notes["messages"][-1]["content"] == agent_core.SUMMARY_PROMPT
+  assert finalize["tool_choice"] == "auto"
+  assert finalize["messages"][-1]["content"].startswith("[PHASE P5 FINALIZE")
   assert final["messages"][-1]["content"].startswith("Time is almost up.")
-  assert len(final["messages"]) == 2 + 2 * len(rounds) + 1
-  assert any(frame.get("text") == "context: notes failed (out of time)" for frame in frames)
+  assert len(final["messages"]) == 2 + 2 * len(rounds) + 2  # P5 directive and summary prompt.
+  if not force:
+    assert any(frame.get("text") == "context: notes failed (out of time)" for frame in frames)
 
 
 async def test_non_streaming_completions_and_retry_after_header():
