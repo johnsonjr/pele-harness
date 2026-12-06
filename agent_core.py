@@ -812,6 +812,7 @@ class Agent:
     self.tools = list(TOOLS)
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.messages: list[dict[str, Any]] = []
+    self._compaction_notes: dict[str, Any] | None = None
     self.prompt_tokens = 0
     # Each call asks for output_limit(): output_ceiling (MAX_OUTPUT_TOKENS,
     # lowered by shrink_output when the endpoint refuses that many), or less
@@ -983,10 +984,9 @@ class Agent:
         ),
     })
     left = self.session.time_left()
-    # the summary call gets taskbridge.time_share(left, 30) seconds, and at
-    # least 5
+    # Give the summary at least 5 seconds when the task still has that much.
     reserve = (
-        0 if left is None else left - max(5, taskbridge.time_share(left, 30))
+        0 if left is None else max(0, left - max(5, taskbridge.time_share(left, 30)))
     )
     try:
       text = visible(
@@ -1736,15 +1736,18 @@ class Agent:
 
     First truncates older read tool outputs (keeping `KEEP_RECENT_RESULTS`
     unless `force` is `True`). If that is insufficient, summarizes older turns
-    via a model call. Claude's thinking blocks stay on the kept turns: a block's
-    signature does not depend on the turns before it, and Claude refuses a tool
-    loop whose newest turn lost its block.
+    via a model call. Summarization keeps the latest user instruction, tool-call
+    blocks with missing results, and the recent tail. Claude's thinking blocks
+    stay on the kept turns.
 
     Args:
       force: Whether compaction was triggered by a context-full error.
 
     Returns:
       `True` if any tool results were truncated or turns were summarized.
+
+    Raises:
+      CutOff: If forced compaction reaches the time reserved for the final reply.
     """
     unread = {id(m) for m in self.unread()}
     results = [
@@ -1782,6 +1785,30 @@ class Agent:
       cut -= 1
     if cut < 10:  # too few turns to be worth a notes call
       return bool(cuts)
+    latest_user = next(
+        (n for n in range(len(self.messages) - 1, 1, -1)
+         if self.messages[n]["role"] == "user"
+         and self.messages[n] is not self._compaction_notes),
+        None,
+    )
+    kept = []
+    for n in range(2, cut):
+      message = self.messages[n]
+      if n == latest_user:
+        kept.append(message)
+      if message["role"] != "assistant" or not message.get("tool_calls"):
+        continue
+      # Keep the whole block for any unresolved call. Matched results must
+      # remain next to the assistant turn that requested them.
+      end = n + 1
+      while end < cut and self.messages[end]["role"] == "tool":
+        end += 1
+      answered = {result["tool_call_id"] for result in self.messages[n + 1:end]}
+      if any(call["id"] not in answered for call in message["tool_calls"]):
+        kept.extend(self.messages[n:end])
+    replaced = cut - 2 - len(kept)
+    if not replaced:
+      return bool(cuts)
     try:
       notes = await self.stream(
           self.messages[:cut] + [{"role": "user", "content": SUMMARY_PROMPT}],
@@ -1792,6 +1819,8 @@ class Agent:
       await self.session.log(
           f"context: notes failed ({str(exc)[:200] or 'out of time'})"
       )
+      if force and isinstance(exc, CutOff):
+        raise  # Finish the run instead of falling back to the original 400.
       return bool(cuts)
     await self.report(notes)
     if notes.finish is None:
@@ -1807,19 +1836,16 @@ class Agent:
       return bool(cuts)
     if notes.finish == "length":
       text += "\n[the notes were cut off at the output limit]"
-    self.messages = (
-        self.messages[:2]
-        + [{
-            "role": "user",
-            "content": (
-                "Your notes on the work so far (earlier "
-                "turns were removed to save context):\n"
-                + text
-            ),
-        }]
-        + self.messages[cut:]
-    )
-    await self.session.log(f"context: replaced {cut - 2} messages with notes")
+    self._compaction_notes = {
+        "role": "user",
+        "content": (
+            "Your notes on the work so far (earlier "
+            "turns were removed to save context):\n"
+            + text
+        ),
+    }
+    self.messages = self.messages[:2] + [self._compaction_notes] + kept + self.messages[cut:]
+    await self.session.log(f"context: replaced {replaced} messages with notes")
     self.prompt_tokens = self.estimate_prompt_tokens()
     return True
 

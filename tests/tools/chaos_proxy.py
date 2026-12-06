@@ -14,6 +14,8 @@ class Completion:
   arguments: str = "{}"
   delay: float = 0.0
   cut: bool = False  # close the SSE stream after the delta, before the finish reason
+  tool_call_id: str = "call_chaos"
+  prompt_tokens: int = 10
 
 
 @dataclass(frozen=True)
@@ -81,13 +83,14 @@ class _Handler(BaseHTTPRequestHandler):
     finish = "stop"
     if step.tool is not None:
       message["tool_calls"] = [{
-          "id": "call_chaos",
+          "id": step.tool_call_id,
           "type": "function",
           "function": {"name": step.tool, "arguments": step.arguments},
       }]
       finish = "tool_calls"
     header = {"id": "chatcmpl-chaos", "created": 0, "model": request["model"]}
-    usage = {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+    usage = {"prompt_tokens": step.prompt_tokens, "completion_tokens": 2,
+             "total_tokens": step.prompt_tokens + 2}
 
     if not request.get("stream"):
       self._json(200, {**header, "object": "chat.completion", "usage": usage,

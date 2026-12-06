@@ -237,6 +237,33 @@ async def test_compaction_and_fresh_critic_use_the_same_linter(sender):
   ]
 
 
+async def test_compaction_skips_notes_when_all_older_turns_are_pending_calls(sender):
+  agent, create = sender
+  system = {"role": "system", "content": "Check the work."}
+  agent.messages = [system, USER, *(call(f"pending_{n}") for n in range(14))]
+  before = deepcopy(agent.messages)
+
+  assert await agent.compact(force=True) is False
+  assert agent.messages == before
+  create.assert_not_awaited()
+
+
+async def test_later_compaction_replaces_the_previous_notes(sender):
+  agent, _ = sender
+  system = {"role": "system", "content": "Check the work."}
+  work = [{"role": "assistant", "content": f"Calculation {n}"} for n in range(14)]
+  agent.messages = [system, USER, *work]
+
+  assert await agent.compact()
+  previous_notes = agent.messages[2]
+  agent.messages.extend(work)
+  assert await agent.compact()
+
+  original, notes = [message for message in agent.messages if message["role"] == "user"]
+  assert original == USER
+  assert notes is not previous_notes
+
+
 @pytest.fixture
 def lenient(sender, monkeypatch):
   monkeypatch.delenv("PELE_REQUEST_LINT", raising=False)
