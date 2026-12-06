@@ -32,7 +32,7 @@ The run phase is still Research, and **no gates have been recorded**. Gates are 
 | Bolt | MoSCoW | Window (ET) | Title (shortened) | State in code |
 |---|---|---|---|---|
 | B06 | Must | Dec 7 | Private entry repo, fork custom-openai, LICENSE, harness.py | Local repo only (`/workspace/pele-entry`). No GitHub repo, pending JJ's approval. |
-| B09 | Should | Dec 3–12 | CI: unit tests, mock evaluator, request linter, kit validate/check | Unit tests and mock evaluator done. The linter is not built. `kit check` is blocked on Docker. |
+| B09 | Should | Dec 3–12 | CI: unit tests, mock evaluator, request linter, kit validate/check | Unit tests, mock evaluator and pre-send Chat Completions linter done. `kit check` is blocked on Docker. |
 | B11 | Must | Dec 3–12 | Phase controller, probe, deliverable list, completion gate, finalizer, atomic writes | Done in `harness.py` (atomic writes added Dec 4: `atomic_write_container`, `atomic_write_local`). Not yet proven against the real evaluator. |
 | B12 | Should | Dec 3–12 | Model client: stream, deadline-aware retry, compaction, no unchanged 400 | Inherited from the sample (`agent_core.py`). The proof in CI is pending (B16). |
 | B14 | Must | Dec 13–18 | Constraint register + verifier layers 1, 2, 4 + fix-first loop | Register, gate and fix loop are done. Re-deriving values from the files is pending. |

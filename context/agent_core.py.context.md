@@ -9,13 +9,14 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 4. `async before_finish(answer) -> str | None`, called when the model answers with visible text and no tool call. A returned string is appended as a user message and the loop continues.
 5. The `__main__` block was removed; `serve.py` is the entry point now.
 
-With the default hooks, behavior is identical to the sample. (Dec 4: a 4th hook, `put_file(path, data, append)`, is used by `write_file` and `edit_file`; its default is `session.write_file`.) Check with `git diff 131647c -- serve.py agent_core.py`, or `git show --stat HEAD`.
+`put_file(path, data, append)` is used by `write_file` and `edit_file`. Its default is `session.write_file`. `Agent.stream()` applies the B09 request linter before the Chat Completions SDK call.
 
 ## Interfaces and contracts (unchanged sample behavior)
 - **Environment.**
   - Reads `MODEL_NAME` and `MODEL_BASE_URL`, and `MODEL_API_KEY` (or `"none"`).
   - Optional knobs: `MAX_OUTPUT_TOKENS` (default 32000), `COMPACT_AT_TOKENS` (150000) and `REASONING_EFFORT`. `REASONING_EFFORT` defaults to `max` for claude, glm, gpt-6 and deepseek-v4, and to `high` otherwise.
 - **Client.** `openai.AsyncOpenAI(max_retries=0, timeout=900)`. It uses Chat Completions, or the Responses API for gpt-6 or when the endpoint asks for it.
+- **Request lint.** All Chat Completions attempts go through `harness.lint_chat_messages()` before cache marking and `harness.check_chat_request()` afterward. This covers retries, compaction, the fresh critic and final summaries. Repairs apply to the request copy. The session gets one `pele: lint` line per repaired or rejected request. `RequestLintError` propagates before an SDK call. The Responses API uses its own request format.
 - **Tools.** `bash`, `read_file`, `write_file` and `edit_file`. MCP tools are added directly when they fit in 40,000 chars of JSON and the total stays at most 128 tools. Otherwise the model gets `mcp_find` and `mcp_call`.
 - **`Agent.complete(tool_choice="auto", reserve=None, head=None) -> Reply`.**
   - It streams the reply.
@@ -43,7 +44,7 @@ With the default hooks, behavior is identical to the sample. (Dec 4: a 4th hook,
 - A live check needs a model proxy and Docker (`kit check`), which means a paid or GCP-billed call.
 
 ## Open TODOs
-- B12: a request linter in CI, and a scoped-model proxy (B16) to prove there are 0 unchanged 400s (EVAL_PLAN E4).
+- B16: a scoped-model proxy to prove there are 0 unchanged 400s (EVAL_PLAN E4).
 - `COMPACT_AT_TOKENS` stays at 150000 until the Opus 5.5 context window is confirmed.
 
 ## Source docs

@@ -19,6 +19,7 @@ Result on Dec 3 (observed): 25 passed.
 | `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
 | `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. |
 | `tools/chaos_proxy.py`, `test_chaos_proxy.py` | B16 loopback Chat Completions server and `area5` tests of `harness.solve` with the real OpenAI SDK and session clock. Scripts consume one `Completion` or `HTTPError` per request. The suite checks retries and SSE cuts, deadline handling and fallback summaries, malformed and unknown tool calls, empty replies, context-length 400 repair, and non-streaming responses. |
+| `test_request_lint.py` | B09 Chat Completions pre-send validation and repairs via a mocked SDK. Covers tool pairing, role order, content, schema shape and uniqueness, strict JSON, the repaired and cache-marked byte cap, and one log per violation. |
 
 ## Hardness suite (`tests/hardness/`, added Dec 3)
 - **Files.**
@@ -48,7 +49,7 @@ Result on Dec 3 (observed): 25 passed.
 - The expected checker values are computed from the formula in the test, not from task data.
 
 ## Open TODOs
-- B09: add a request linter (no `temperature`/`top_p`/`top_k`/`budget_tokens`; the model equals `MODEL_NAME`) and a mock-evaluator end-to-end test that answers `exec` and `read_file`.
+- B09: linter now covers message/tool shape (g2); still open: assert no `temperature`/`top_p`/`top_k`/`budget_tokens` and model equals `MODEL_NAME`, plus a mock-evaluator end-to-end test that answers `exec` and `read_file`.
 - B16: scoped-model proxy for enforcing the declared model.
 
 ## Source docs

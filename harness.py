@@ -27,6 +27,7 @@ Pieces (see context/harness.py.context.md):
   - `ConstraintRegister`: each hard limit with its source quote and value.
   - `CHECKERS`: deterministic engineering formulas the model can call.
   - `Critic`: one fresh-context review of the asks before `done`.
+  - `lint_chat_messages()` / `check_chat_request()`: pre-send request checks.
   - `ArtifactLog`: when each deliverable first passed the gate.
   - `BudgetLevel`: L0 / L1 / L2 knob (env `PELE_BUDGET_LEVEL`).
   - `solve(session)`: builds the agent (agent_core.Agent + hooks) and runs it.
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from collections import Counter
 import csv
 import dataclasses
 import io
@@ -53,6 +55,165 @@ import sys
 import time
 import zipfile
 from typing import Any, Callable
+
+# -------------------------------------------------------- chat request lint
+
+DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
+TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class RequestLintError(ValueError):
+  """A Chat Completions request cannot be sent safely."""
+
+
+def request_lint_mode() -> str:
+  """`PELE_REQUEST_LINT`: repair (default: apply logged repairs, warn on the rest), strict, or off."""
+  mode = os.environ.get("PELE_REQUEST_LINT", "repair").strip().lower()
+  return mode if mode in ("repair", "strict", "off") else "repair"
+
+
+def _chat_json_size(value: Any) -> int:
+  # Match the pinned client's compact UTF-8 JSON encoder.
+  try:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"),
+                          allow_nan=False).encode("utf-8"))
+  except (TypeError, ValueError, RecursionError):
+    raise RequestLintError("chat request must be JSON-serialisable as UTF-8") from None
+
+
+def _has_chat_content(message: dict[str, Any], where: str) -> bool:
+  content = message.get("content")
+  if content is None:
+    return False
+  if isinstance(content, str):
+    return bool(content.strip())
+  if not isinstance(content, list):
+    raise RequestLintError(f"{where} content must be text or a list of content parts")
+  populated = False
+  for part in content:
+    kind = part.get("type") if isinstance(part, dict) else None
+    if kind == "text" and isinstance(part.get("text"), str):
+      populated |= bool(part["text"].strip())
+    elif (message["role"] == "user" and kind in ("image_url", "input_audio", "file")
+          and isinstance(part.get(kind), dict) and part[kind]):
+      populated = True
+    else:
+      raise RequestLintError(f"{where} has an invalid content part")
+  return populated
+
+
+def lint_chat_messages(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], Counter[str]]:
+  """Checks the conversation and repairs unambiguous tool-result gaps on a copy."""
+  if not isinstance(messages, list):
+    raise RequestLintError("chat messages must be a list")
+  clean = []
+  repairs = Counter()
+  seen_calls = set()
+  pending = {}  # IDs without results in the current block, in call order.
+  results = {}
+  has_user = False
+
+  def fill_missing():
+    for call_id in pending:
+      clean.append({"role": "tool", "tool_call_id": call_id,
+                    "content": "error: no result recorded"})
+      repairs["missing tool results"] += 1
+    pending.clear()
+
+  for index, message in enumerate(messages):
+    where = f"messages[{index}]"
+    if not isinstance(message, dict):
+      raise RequestLintError(f"{where} must be a JSON object")
+    role = message.get("role")
+    if role not in ("system", "developer", "user", "assistant", "tool"):
+      raise RequestLintError(f"{where} has an invalid role")
+    if role != "assistant" and "tool_calls" in message:
+      raise RequestLintError(f"{where} tool_calls require an assistant role")
+    if role == "tool":
+      call_id = message.get("tool_call_id")
+      if not isinstance(call_id, str) or not call_id.strip():
+        raise RequestLintError(f"{where} tool_call_id must be a non-empty string")
+      if call_id not in pending:
+        # Dropped messages still live in history and may be counted by compaction.
+        _chat_json_size(message)
+        if call_id not in seen_calls:
+          repairs["orphan tool results"] += 1
+        elif call_id in results:
+          if message != results[call_id]:
+            raise RequestLintError(f"{where} has a conflicting duplicate tool result")
+          repairs["duplicate tool results"] += 1
+        else:
+          raise RequestLintError(f"{where} tool result is outside its assistant turn")
+        continue
+      del pending[call_id]
+      results[call_id] = message
+      if not _has_chat_content(message, where):
+        _chat_json_size(message)
+        message = {**message, "content": "(empty tool result)"}
+        repairs["empty tool results"] += 1
+    else:
+      fill_missing()
+      if role in ("system", "developer") and has_user:
+        raise RequestLintError(f"{where} instruction role must precede the conversation")
+      if role == "user":
+        if not _has_chat_content(message, where):
+          raise RequestLintError(f"{where} user content is empty")
+        has_user = True
+      if role == "assistant":
+        if not has_user:
+          raise RequestLintError(f"{where} assistant role must follow a user message")
+        calls = message.get("tool_calls")
+        if calls is not None and not isinstance(calls, list):
+          raise RequestLintError(f"{where} tool_calls must be a list")
+        for call in calls or []:
+          call_id = call.get("id") if isinstance(call, dict) else None
+          if not isinstance(call_id, str) or not call_id.strip():
+            raise RequestLintError(f"{where} tool call id must be a non-empty string")
+          if call_id in seen_calls:
+            raise RequestLintError(f"{where} repeats an assistant tool call id")
+          seen_calls.add(call_id)
+          pending[call_id] = None
+    clean.append(message)
+  fill_missing()
+  if not has_user:
+    raise RequestLintError("chat messages must include a user message")
+  return clean, repairs
+
+
+def check_chat_request(request: dict[str, Any]) -> None:
+  """Validates function tools and bounds the complete JSON body before send."""
+  tools = request["tools"]
+  if not isinstance(tools, list):
+    raise RequestLintError("chat tools must be a list")
+  names = set()
+  for index, tool in enumerate(tools):
+    where = f"tools[{index}]"
+    if not isinstance(tool, dict) or tool.get("type") != "function":
+      raise RequestLintError(f"{where} must be a function tool object")
+    function = tool.get("function")
+    if not isinstance(function, dict):
+      raise RequestLintError(f"{where}.function must be a JSON object")
+    name = function.get("name")
+    if not isinstance(name, str) or not TOOL_NAME_RE.fullmatch(name):
+      raise RequestLintError(f"{where}.function.name is invalid")
+    if name in names:
+      raise RequestLintError(f"{where} repeats a tool name")
+    names.add(name)
+    if "parameters" in function:
+      schema = function["parameters"]
+      if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise RequestLintError(f"{where}.function.parameters must be an object schema")
+  try:
+    limit = int(os.environ.get("PELE_MAX_REQUEST_BYTES", DEFAULT_MAX_REQUEST_BYTES))
+  except ValueError:
+    limit = 0
+  if limit <= 0:
+    raise RequestLintError("PELE_MAX_REQUEST_BYTES must be a positive integer")
+  size = _chat_json_size(request)
+  if size > limit:
+    raise RequestLintError(f"chat request size {size} bytes exceeds limit {limit} bytes")
 
 # ---------------------------------------------------------------- budget knob
 

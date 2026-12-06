@@ -17,8 +17,8 @@
 Modified by pele-harness (2026): this file is the organizers' custom-openai
 sample `serve.py`, renamed to `agent_core.py`. Changes: the `Agent` class gained
 three hook points that `harness.py` overrides (`system_extra`, `after_tools()`,
-`before_finish()`), and the `__main__` entry point moved to `serve.py`. With the
-default hooks the loop behaves exactly like the sample (our baseline B0).
+`before_finish()`), and the `__main__` entry point moved to `serve.py`.
+Chat Completions requests pass through the harness's pre-send linter.
 
 Connects to `MODEL_BASE_URL` using `MODEL_API_KEY` and `MODEL_NAME`. The model
 works in the task container through four built-in tools (`bash`, `read_file`,
@@ -44,6 +44,7 @@ import types
 from typing import Any
 
 import openai
+from harness import RequestLintError, check_chat_request, lint_chat_messages, request_lint_mode
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
@@ -1391,16 +1392,41 @@ class Agent:
       if self.responses:
         await self.respond(reply, messages, tool_choice)
         return
-      stream = await client.chat.completions.create(
-          model=MODEL,
-          messages=marked(messages),
-          tools=self.tools,
-          tool_choice=tool_choice,
-          stream=True,
-          stream_options={"include_usage": True},
-          **self.effort,
-          **{self.token_limit: self.max_output},
-      )
+      mode = request_lint_mode()
+
+      def build(history):
+        return {
+            "model": MODEL,
+            "messages": marked(history),
+            "tools": self.tools,
+            "tool_choice": tool_choice,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            **self.effort,
+            self.token_limit: self.max_output,
+        }
+
+      repairs = {}
+      if mode == "off":
+        request = build(messages)
+      else:
+        try:
+          clean, repairs = lint_chat_messages(messages)
+          request = build(clean)
+          check_chat_request(request)
+        except RequestLintError as exc:
+          if mode == "strict":
+            await self.session.log(f"pele: lint rejected: {exc}")
+            raise
+          # Default: the linter is a heuristic. Only unambiguous repairs are applied; anything
+          # it cannot repair is logged and the request goes out unchanged for the provider to judge.
+          await self.session.log(f"pele: lint warning, sending unchanged: {exc}")
+          repairs = {}
+          request = build(messages)
+      if repairs:
+        detail = ", ".join(f"{issue}={count}" for issue, count in repairs.items())
+        await self.session.log(f"pele: lint repaired: {detail}")
+      stream = await client.chat.completions.create(**request)
       async for chunk in stream:
         reply.usage = chunk.usage or reply.usage
         if not chunk.choices:
