@@ -13,7 +13,7 @@
 | Constraint register | `Constraint`, `ConstraintRegister`, tool `pele_constraint` | Each limit is stored with `id`, `quantity`, `comparator` (`<= < >= > ==`), `limit`, `unit`, `hard`, `source_quote`, `value` and `tolerance`. Numbers must be finite and not booleans; `hard` accepts true/false only (a bad value is an error and registers nothing). Calling it again with the same id updates that entry. `blocking()` lists the hard constraints that are violated or still have no value. |
 | Deterministic checkers | `CHECKERS`, `run_checker()`, tool `pele_check` | `compare`, `sum`, `voltage_drop_1ph` (2·I·L·(R cosφ + X sinφ); optional `power_factor` and `x_ohm_per_km` default to 1 and 0, so without them it is 2·I·L·R; B-01 gives 3.9218 V), `voltage_drop_3ph` (√3·I·L·(R cosφ + X sinφ)), `pump_affinity`, `beam_ss_udl` (wL²/8, wL/2, 5wL⁴/384EI), `present_worth` and `unit_convert` (SI factors, plus C/F/K). Every number goes through `_num`/`_opt`/`_nums`: finite, no booleans, domain bounds (current, length, R, X >= 0; voltage, speeds, span, E, I > 0; rate > -1; temperature not below absolute zero), lists must be real non-empty lists. The result is serialised with `allow_nan=False`, so output is always strict JSON or an `error:` string. Standard textbook formulas, unit-tested with hand values. |
 | Critic | `Critic`, `parse_critic()`, `CRITIC_SYSTEM` | One fresh-context review: a system prompt plus one user message holding the task, the gate report, the constraints and the answer. It returns `{"unmet":[...]}`. `parse_critic` takes the first JSON object with an `unmet` list from anywhere in the reply and returns None when there is none. It fails closed: an unreadable reply is re-asked twice (the bad reply and a nudge are appended), then the verdict is `CRITIC_UNREADABLE` (re-check every ask yourself), which sends the model back once; `critic_calls` bounds it, so there is no loop. A transport exception still skips the critic (logged `critic skipped`). In production, `ask` is a new `agent_core.Agent(...).complete(tool_choice="none")`, so the base retry rules still apply. |
-| Early-artifact log | `ArtifactLog` | Logs `first_ok_sec` per path and `first_all_ok_sec`, recording paths and timings only. It is emitted with `session.log("pele: artifact log {...}")` at the end of `solve`. |
+| Early-artifact log | `ArtifactLog` | Records `first_ok_sec` per path and `first_all_ok_sec`. At the end of `solve`, `session.log("pele: artifact log {...}")` emits those timings and the number of gate repair rounds sent to the agent (`gate_rounds`). |
 | Hooks | `Harness.after_tools()`, `Harness.before_finish()` | `after_tools` adds the phase directive when a phase starts. It runs the gate when a write happened and `gate_poll_sec` has passed, and shows failures in P4/P5. `before_finish` runs the gate. If the gate fails, the model is sent back, up to `gate_rounds` times. If it passes, the critic runs, up to `critic_calls` times. When `time_left < finish_margin + 120 s`, it returns `None`. |
 
 ## Interfaces and contracts
@@ -41,7 +41,13 @@
   - `pele_check{name, args}`, which returns the checker's result as JSON or an `error: ...` string
   - `pele_gate_status{}`, which returns `PASS|FAIL` plus the report lines
   - `pele_record_action{action, evidence}`
-- **System prompt.** `PELE_PROMPT` is appended to `agent_core.SYSTEM` through `Agent.system_extra`.
+- **System prompt.** `PELE_PROMPT` is appended to `agent_core.SYSTEM` through `Agent.system_extra`. `GATE_PROMPT` is appended when the gate is enabled.
+
+## Canary switches
+
+- `PELE_GATE=0` disables gate polling, the finish-time reopen and repair loop, and the `pele_gate_status` tool. The prompt omits the finish-time gate instruction. Declarations, the constraint register, checkers and phase guidance still run. A separately enabled critic reviews the answer and constraint register with an explicit indication that the harness did not inspect deliverables.
+- `PELE_CRITIC=0` disables fresh-context review. Either switch is enabled by default and treats only the exact string `0` as off. The budget level still limits how many repair rounds and reviews can run. L0 allocates zero critic reviews.
+- To measure the gate alone, set `PELE_CRITIC=0` in both arms. See [paired canary setup and input format](canary_compare.py.context.md).
 
 ## Dependencies
 - `agent_core.py` supplies `Agent`, `visible` and the model client. It is imported lazily inside `build_agent`.

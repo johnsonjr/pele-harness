@@ -1633,12 +1633,13 @@ class Critic:
     self.calls = 0
     self.unreadable = False  # the last review ended on the conservative verdict
 
-  async def review(self, instruction: str, report: GateReport,
+  async def review(self, instruction: str, report: GateReport | None,
                    constraints: ConstraintRegister, answer: str) -> list[str]:
     self.calls += 1
     self.unreadable = False
+    inspection = report.text() if report is not None else "The harness did not inspect the deliverables."
     body = (
-        f"TASK:\n{instruction}\n\nINSPECTION OF DELIVERABLES:\n{report.text()}\n\n"
+        f"TASK:\n{instruction}\n\nINSPECTION OF DELIVERABLES:\n{inspection}\n\n"
         "CONSTRAINTS:\n"
         + json.dumps([dataclasses.asdict(c) | {"verdict": c.verdict()}
                       for c in constraints.items.values()])
@@ -1670,7 +1671,9 @@ Harness protocol (pele-harness):
 - Early, call pele_declare_deliverables with every file (exact path) and every app action the task asks for.
 - Call pele_constraint for every hard limit, quoting the task text in source_quote; call it again with value= \
 whenever the design's value changes.
-- Use pele_check for standard engineering formulas and comparisons instead of mental arithmetic.
+- Use pele_check for standard engineering formulas and comparisons instead of mental arithmetic."""
+
+GATE_PROMPT = """
 - When you answer without a tool, the harness reopens every deliverable and checks every hard limit. If something \
 fails, you are sent back with the failures."""
 
@@ -1683,6 +1686,7 @@ class Harness:
                clock: Callable[[], float] = time.monotonic):
     self.session = session
     self.level = level or budget_level()
+    self.gate_enabled = os.environ.get("PELE_GATE", "1") != "0"
     self.clock = clock
     self.start = clock()
     left = session.time_left()
@@ -1691,7 +1695,7 @@ class Harness:
     self.gate = CompletionGate(session, self.constraints, self.elapsed)
     self.gate.deliverables = extract_deliverables(session.instruction, session.workdir)
     self.log = ArtifactLog(clock)
-    self.critic = critic
+    self.critic = critic if os.environ.get("PELE_CRITIC", "1") != "0" else None
     self.gate_rounds = 0
     self.last_gate = -math.inf
     self.dirty = False  # a write happened since the last gate check
@@ -1739,6 +1743,8 @@ class Harness:
     return json.dumps({"id": c.id, "verdict": c.verdict(), "registered": len(self.constraints.items)})
 
   async def gate_status(self) -> str:
+    if not self.gate_enabled:
+      return "error: completion gate is disabled"
     report = await self.run_gate()
     return ("PASS" if report.passed else "FAIL") + "\n" + report.text()
 
@@ -1778,7 +1784,7 @@ class Harness:
     if phase is not None:
       await self.session.log(f"pele: phase {phase.name} at {self.elapsed():.0f}s")
       notes.append(f"[{phase.directive}]")
-    if (self.dirty and self.gate.deliverables
+    if (self.gate_enabled and self.dirty and self.gate.deliverables
         and self.elapsed() - self.last_gate >= self.level.gate_poll_sec):
       report = await self.run_gate()
       if not report.passed and phase is not None and phase.name in ("P4_verify", "P5_finalize"):
@@ -1805,8 +1811,8 @@ class Harness:
     left = self.session.time_left()
     if left is not None and left < margin_sec:
       return None  # no time for another round
-    report = await self.run_gate()
-    if not report.passed:
+    report = await self.run_gate() if self.gate_enabled else None
+    if report is not None and not report.passed:
       if self.gate_rounds >= self.level.gate_rounds:
         await self.session.log("pele: gate still failing; out of gate rounds")
         return None
@@ -1860,12 +1866,13 @@ PELE_TOOLS_SPEC = [
 ]
 
 
-def pele_tools() -> list[dict[str, Any]]:
+def pele_tools(gate_enabled: bool = True) -> list[dict[str, Any]]:
   return [
       {"type": "function", "function": {
           "name": name, "description": desc,
           "parameters": {"type": "object", "properties": props, "required": req}}}
       for name, desc, req, props in PELE_TOOLS_SPEC
+      if gate_enabled or name != "pele_gate_status"
   ]
 
 
@@ -1881,11 +1888,11 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
 
     def __init__(self, session):
       super().__init__(session)
-      self.tools += pele_tools()
-      self.system_extra = PELE_PROMPT
       lvl = level or budget_level()
       critic = Critic(self._critic_ask) if lvl.critic_calls else None
       self.harness = Harness(session, lvl, critic)
+      self.tools += pele_tools(self.harness.gate_enabled)
+      self.system_extra = PELE_PROMPT + (GATE_PROMPT if self.harness.gate_enabled else "")
 
     async def _critic_ask(self, messages):
       fresh = agent_core.Agent(self.session)
@@ -1913,7 +1920,7 @@ def build_agent(session: Any, level: BudgetLevel | None = None):
       result = await super().run_tool(name, args)
       if name in ("write_file", "edit_file", "mcp_call") or name in self.mcp:
         self.harness.dirty = True
-      if name == "mcp_call" or name in self.mcp:
+      if self.harness.gate_enabled and (name == "mcp_call" or name in self.mcp):
         self.harness.gate.note_tool_output(result)
       return result
 
@@ -1959,6 +1966,8 @@ async def solve(session: Any) -> str:
     return await agent.run()
   finally:
     try:
-      await session.log("pele: artifact log " + json.dumps(agent.harness.log.summary()))
+      summary = agent.harness.log.summary()
+      summary["gate_rounds"] = agent.harness.gate_rounds
+      await session.log("pele: artifact log " + json.dumps(summary))
     except Exception:  # pylint: disable=broad-exception-caught
       pass

@@ -28,6 +28,7 @@ Graders read the files on disk, so a missing file or a broken hard limit is the 
 | `LICENSE` | `LICENSE.context.md` | Apache-2.0 |
 | `README.md` | `README.md.context.md` | Human overview (exempt from the tree hash) |
 | `tests/` | `tests.context.md` | 25 original + hardness, atomic-write, client and integrity tests (offline); `scripts/test.sh`, `pyproject.toml` |
+| `tools/canary_compare.py` | `canary_compare.py.context.md` | Offline paired canary report for reward, delivery, gate rounds and cost |
 | Gemma 4 lessons | `lessons.context.md` | Rules imported from the Gemma 4 post-mortem: no exploits, no stock baseline, paired eval, hold-out |
 | GitOps | `gitops.context.md` | Local commit, `scripts/gitops-push.sh`, GitHub Actions as the remote gate |
 | `context/plan/PLAN.json` | `PLAN.json.context.md` | 35 bolts, dates, kill thresholds (snapshot) |
