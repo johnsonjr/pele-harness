@@ -56,6 +56,7 @@ import sys
 import time
 import zipfile
 from typing import Any, Callable
+from xml.etree import ElementTree
 
 # -------------------------------------------------------- chat request lint
 
@@ -388,8 +389,8 @@ DELIVERABLE_PATH_RE = re.compile(
     + PATH_RE.pattern,
     re.I,
 )
-# Only the current clause counts (F-10). A comma, colon, semicolon, or "but"/"instead"/"then"
-# starts a new clause, as does "and" when it introduces a new output verb.
+# Only the current clause counts (F-10). A comma, semicolon, or "but"/"instead"/"then"
+# starts a new clause, as do "and" and ":" when they introduce a new output verb.
 # Bare "not" is too broad ("is not written to X") and is not treated as a negation.
 NEGATION = re.compile(
     r"\b(?:do\s+not|don['’]t|does\s+not|doesn['’]t|never|must\s+not|mustn['’]t|"
@@ -397,19 +398,20 @@ NEGATION = re.compile(
     re.I,
 )
 OUTPUT_WORDS = re.compile(
-    r"\b(write|save|create|produce|deliver|output|generate|export|submit"
+    r"\b(?:write|save|create|produce|deliver|output|generate|export|submit"
     r"|report|prepare|draft|place|put|store|return)\w*\b",
     re.I,
 )
 INPUT_WORDS = re.compile(
-    r"\b(read|given|provided|attached|input|existing|located|found|use"
+    r"\b(?:read|given|provided|attached|input|existing|located|found|use"
     r"|uses|using|reference|see|from)\b",
     re.I,
 )
 CLAUSE_SPLIT = re.compile(
-    r"[,;:]|\b(?:but|instead|then)\b|\band\s+(?=" + OUTPUT_WORDS.pattern + r")",
+    r"[,;]|\b(?:but|instead|then)\b|(?:\band\s+|:\s*)(?=" + OUTPUT_WORDS.pattern + r")",
     re.I,
 )
+PATH_CONTEXT_WORDS = re.compile(OUTPUT_WORDS.pattern + "|" + INPUT_WORDS.pattern, re.I)
 
 
 @dataclasses.dataclass
@@ -842,7 +844,7 @@ def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Delive
   """Finds output paths in the task text by wording, never by task identity.
 
   A path counts when its sentence uses an output verb (write, save, ...) and
-  the words just before it are not input wording (read, given, ...). A negation
+  the latest cue in its clause is not input wording (read, given, ...). A negation
   in the same clause (`do not`, `without`, ...) suppresses that path only.
   Quoted names may contain spaces; `./` and `../` resolve against `workdir`,
   and the resolved path still has to pass `path_problem`. The model corrects
@@ -856,21 +858,21 @@ def extract_deliverables(instruction: str, workdir: str = "/app") -> list[Delive
     Deliverables in order of first mention, without duplicates.
   """
   found: dict[str, Deliverable] = {}
-  for sentence in re.split(r"(?<=[.!?:;])\s+|\n", instruction):
-    if not OUTPUT_WORDS.search(sentence):
+  for sentence in re.split(r"(?<=[.!?;])\s+|\n", instruction):
+    # File names can contain cue words themselves (e.g. existing-curve.csv).
+    context = DELIVERABLE_PATH_RE.sub(lambda match: " " * len(match[0]), sentence)
+    if not OUTPUT_WORDS.search(context):
       continue
     for match in DELIVERABLE_PATH_RE.finditer(sentence):
       raw = (match.group("quoted_bt") or match.group("quoted_dq") or match.group("quoted_sq")
              or match.group("plain")).rstrip(".,;:")
-      if raw.startswith("/") and "." not in posixpath.basename(raw.rstrip("/")) \
-          and not raw.endswith("/"):
+      if raw.startswith("/") and not raw.endswith("/") and "." not in posixpath.basename(raw):
         continue  # a bare absolute name like /app is a directory hint
-      before = sentence[max(0, match.start() - 40) : match.start()]
-      clause = CLAUSE_SPLIT.split(before)[-1]
+      clause = CLAUSE_SPLIT.split(context[:match.start()])[-1]
       if NEGATION.search(clause):
         continue
-      after_verb = OUTPUT_WORDS.search(before)
-      if INPUT_WORDS.search(before) and not after_verb:
+      cues = PATH_CONTEXT_WORDS.findall(clause)
+      if cues and INPUT_WORDS.fullmatch(cues[-1]):
         continue
       path = _absolute(raw, workdir)
       if path.rstrip("/") == workdir.rstrip("/"):
@@ -897,30 +899,24 @@ class Observation:
   size: int = 0
 
 
-SHEET_ROW_RE = re.compile(rb"<(?:\w+:)?c\b[^>]*>(?:(?!</(?:\w+:)?c>).)*?<(?:\w+:)?(?:v|t)\b[^>]*>[^<]+", re.S)
-
-
 def _xlsx_sheets(z: zipfile.ZipFile) -> dict[str, str]:
   """Maps sheet names to their part paths in an xlsx package."""
-  wb = z.read("xl/workbook.xml").decode("utf-8", "replace")
-  rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "replace") \
-      if "xl/_rels/workbook.xml.rels" in z.namelist() else ""
+  rels_part = "xl/_rels/workbook.xml.rels"
+  if rels_part not in z.namelist():
+    return {}
+  wb = ElementTree.fromstring(z.read("xl/workbook.xml"))
+  rels = ElementTree.fromstring(z.read(rels_part))
   targets = {}
-  for rel in re.finditer(r"<Relationship\b[^>]*>", rels):
-    tag = rel.group(0)
-    rid = re.search(r'Id="([^"]+)"', tag)
-    target = re.search(r'Target="([^"]+)"', tag)
-    if rid and target:
-      t = target.group(1)
-      t = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join("xl", t))
-      targets[rid.group(1)] = t
+  for rel in rels.findall("{*}Relationship"):
+    rid, target = rel.get("Id"), rel.get("Target")
+    if rid and target and rel.get("TargetMode") != "External":
+      targets[rid] = posixpath.normpath(posixpath.join("xl", target)).lstrip("/")
   sheets = {}
-  for sheet in re.finditer(r"<(?:\w+:)?sheet\b[^>]*>", wb):
-    tag = sheet.group(0)
-    name = re.search(r'name="([^"]*)"', tag)
-    rid = re.search(r'r:id="([^"]+)"', tag) or re.search(r'\bid="([^"]+)"', tag)
-    if name and rid and rid.group(1) in targets:
-      sheets[_xml_unescape(name.group(1))] = targets[rid.group(1)]
+  for sheet in wb.findall("{*}sheets/{*}sheet"):
+    name = sheet.get("name")
+    rid = next((value for key, value in sheet.attrib.items() if key.rsplit("}", 1)[-1] == "id"), None)
+    if name and rid in targets:
+      sheets[name] = targets[rid]
   return sheets
 
 
@@ -993,30 +989,42 @@ def _magic_problem(ext: str, head: bytes) -> str:
   return ""
 
 
+def _xlsx_text(node: ElementTree.Element) -> str:
+  """Plain or rich text, excluding any phonetic annotation runs."""
+  return "".join(t.text or "" for t in node.findall("{*}t") + node.findall("{*}r/{*}t"))
+
+
 def _shared_strings(z: zipfile.ZipFile) -> list[str]:
   if "xl/sharedStrings.xml" not in z.namelist():
     return []
-  xml = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
-  return [_xml_unescape("".join(re.findall(r"<(?:\w+:)?t\b[^>]*>([^<]*)", si)))
-          for si in re.findall(r"<(?:\w+:)?si\b[^>]*>(.*?)</(?:\w+:)?si>", xml, re.S)]
+  root = ElementTree.fromstring(z.read("xl/sharedStrings.xml"))
+  return [_xlsx_text(si) for si in root.findall("{*}si")]
 
 
 def _xlsx_rows(xml: bytes, shared: list[str]) -> list[list[tuple[str, bool]]]:
   """Rows of (text, is_number) cells of one worksheet part; empty cells are dropped."""
   rows = []
-  text = xml.decode("utf-8", "replace")
-  for row in re.findall(r"<(?:\w+:)?row\b[^>]*>(.*?)</(?:\w+:)?row>", text, re.S):
+  root = ElementTree.fromstring(xml)
+  for row in root.findall("{*}sheetData/{*}row"):
     cells = []
-    for attrs, inner in re.findall(r"<(?:\w+:)?c\b([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", row, re.S):
-      kind = re.search(r'\bt="([^"]*)"', attrs)
-      kind = kind.group(1) if kind else "n"
+    for cell in row.findall("{*}c"):
+      kind = cell.get("t", "n")
+      if kind == "e":
+        continue  # a cached Excel error is not a result
       if kind == "inlineStr":
-        value = _xml_unescape("".join(re.findall(r"<(?:\w+:)?t\b[^>]*>([^<]*)", inner or "")))
+        inline = cell.find("{*}is")
+        value = _xlsx_text(inline) if inline is not None else ""
       else:
-        v = re.search(r"<(?:\w+:)?v\b[^>]*>([^<]*)", inner or "")
-        value = _xml_unescape(v.group(1)) if v else ""
-        if kind == "s" and value.isdigit() and int(value) < len(shared):
+        value = cell.findtext("{*}v", "").strip()
+        if kind == "s":
+          if not value.isdecimal() or int(value) >= len(shared):
+            continue
           value = shared[int(value)]
+        elif not value:
+          formula = cell.findtext("{*}f", "").strip()
+          if formula:
+            cells.append((formula, True))
+          continue
       if value.strip():
         is_num = kind in ("n", "b") or bool(re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?%?", value.strip()))
         cells.append((value, is_num))
@@ -1026,9 +1034,7 @@ def _xlsx_rows(xml: bytes, shared: list[str]) -> list[list[tuple[str, bool]]]:
 
 
 def _sheet_problem(rows: list[list[tuple[str, bool]]]) -> str:
-  """Why a sheet holds no real data, or "" (a lone all-text row is taken for a header)."""
-  if not rows:
-    return "no populated cell"
+  """Why a nonempty sheet holds no real data, or "" (one all-text row is a header)."""
   if len(rows) == 1 and not any(is_num for _, is_num in rows[0]):
     return "only a header row, no data row"
   data = rows[1:] if len(rows) > 1 else rows
@@ -1074,20 +1080,19 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
           if "xl/workbook.xml" not in names:
             return Observation(path, False, "xlsx has no xl/workbook.xml", size)
           sheets = _xlsx_sheets(z)
-          populated = [n for n, part in sheets.items()
-                       if part in names and SHEET_ROW_RE.search(z.read(part))]
           if d.sheet and d.sheet not in sheets:
             return Observation(path, False, f"sheet {d.sheet!r} is missing (sheets: {sorted(sheets)})", size)
+          shared = _shared_strings(z)
+          problems = {}
+          for n, part in sheets.items():
+            if part in names and (rows := _xlsx_rows(z.read(part), shared)):
+              problems[n] = _sheet_problem(rows)
+          populated = list(problems)
           if d.sheet and d.sheet not in populated:
             return Observation(path, False, f"sheet {d.sheet!r} has no populated cell", size)
           if not populated:
             return Observation(path, False, "no sheet has a populated cell", size)
-          shared = _shared_strings(z)
-          problems = {}
-          for n in ([d.sheet] if d.sheet else populated):
-            problems[n] = _sheet_problem(_xlsx_rows(z.read(sheets[n]), shared))
-          good = [n for n in populated if not problems.get(n, "") and (not d.sheet or n == d.sheet)]
-          if (d.sheet and problems[d.sheet]) or (not d.sheet and not good):
+          if (d.sheet and problems[d.sheet]) or (not d.sheet and all(problems.values())):
             n = d.sheet or populated[0]
             return Observation(path, False, f"sheet {n!r}: {problems[n]}", size)
           return Observation(path, True, f"xlsx, populated sheets: {populated}", size)
@@ -1097,8 +1102,8 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
           text = re.sub(rb"<[^>]+>", b"", z.read("word/document.xml")).strip()
           if not text:
             return Observation(path, False, "docx has no text", size)
-          text = text.decode("utf-8", "replace")
-          reason = _prose_problem(_xml_unescape(text), "docx")
+          text = _xml_unescape(text.decode("utf-8", "replace"))
+          reason = _prose_problem(text, "docx")
           if reason:
             return Observation(path, False, reason, size)
           return _contains(d, text, size, "docx")
@@ -1130,14 +1135,11 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
       if all(_is_placeholder(leaf) for leaf in _json_leaves(value)):
         return Observation(path, False, "JSON holds only null, empty or placeholder values", size)
     elif ext == "csv":
-      rows = [r for r in text.splitlines() if r.strip().strip(",;")]
+      rows = [row for row in csv.reader(io.StringIO(text, newline=""), strict=True)
+              if any(cell.strip(" ,;\t\r\n") for cell in row)]
       if len(rows) < 2:
         return Observation(path, False, "CSV has a header but no data row", size)
-      try:
-        cells = [c for r in list(csv.reader(io.StringIO(text)))[1:] for c in r]
-      except csv.Error:
-        cells = []
-      if cells and all(_is_placeholder(c) for c in cells):
+      if all(_is_placeholder(cell) for row in rows[1:] for cell in row):
         return Observation(path, False, "every CSV data cell is a placeholder", size)
     elif ext == "py":
       compile(text, path, "exec")
@@ -1149,7 +1151,7 @@ def inspect_bytes(d: Deliverable, data: bytes, size: int | None = None,
     if reason:
       return Observation(path, False, reason, size)
     return _contains(d, text, size, ext or "text")
-  except (ValueError, SyntaxError, KeyError) as exc:
+  except (ValueError, SyntaxError, KeyError, csv.Error) as exc:
     return Observation(path, False, f"cannot parse as .{ext}: {type(exc).__name__}: {str(exc)[:200]}", size)
 
 
