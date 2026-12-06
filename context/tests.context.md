@@ -1,7 +1,7 @@
 # tests/: reference context
 
 ## Purpose and role
-Offline unit tests for the harness logic. They make no network calls, need no Docker and no model, and cost nothing. Run them with:
+Offline tests for the harness logic. Integration tests use local sockets for the evaluator and model endpoints. They need no external network, Docker or model. Run them with:
 
 ```bash
 cd /workspace/pele-entry && .venv/bin/python -m pytest -q tests
@@ -18,6 +18,7 @@ Result on Dec 3 (observed): 25 passed.
 | `test_checkers.py` | Voltage drop 1ph and 3ph against hand formulas; pump affinity; simply supported beam with a UDL; present worth; sum; unit conversion; error paths. |
 | `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
 | `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. |
+| `tools/chaos_proxy.py`, `test_chaos_proxy.py` | B16 loopback Chat Completions server and `area5` tests of `harness.solve` with the real OpenAI SDK and session clock. Scripts consume one `Completion` or `HTTPError` per request. The suite checks retries and SSE cuts, deadline handling and fallback summaries, malformed and unknown tool calls, empty replies, context-length 400 repair, and non-streaming responses. |
 
 ## Hardness suite (`tests/hardness/`, added Dec 3)
 - **Files.**
@@ -48,7 +49,7 @@ Result on Dec 3 (observed): 25 passed.
 
 ## Open TODOs
 - B09: add a request linter (no `temperature`/`top_p`/`top_k`/`budget_tokens`; the model equals `MODEL_NAME`) and a mock-evaluator end-to-end test that answers `exec` and `read_file`.
-- B16: chaos proxy tests (429/5xx/stream cuts) and a scoped-model proxy.
+- B16: scoped-model proxy for enforcing the declared model.
 
 ## Source docs
 - `/workspace/pele-evidence/ci/` (protocol tests and `mock_eval.py`)
