@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 import harness
 from conftest import FakeSession, make_xlsx
 
@@ -7,21 +9,41 @@ TASK = "Write the schedule to /app/out/schedule.xlsx."
 
 
 def test_gate_sends_back_then_accepts():
-  s = FakeSession(TASK)
+  path = "/app/out/schedule.xlsx"
+  s = FakeSession(TASK, files={path: make_xlsx({"S": [["Circuit", "Voltage drop"]]})})
   h = harness.Harness(s, harness.budget_level("L0"))
   msg = asyncio.run(h.before_finish("done", margin_sec=60))
-  assert msg and "/app/out/schedule.xlsx" in msg
+  assert msg == (
+      "The completion gate reopened your deliverables and found problems:\n"
+      "- FAIL /app/out/schedule.xlsx: sheet 'S': only a header row, no data row\n"
+      "Fix them (or correct the list with pele_declare_deliverables if a path is not a"
+      " deliverable), then answer again with your summary.")
+  assert h.gate.history[-1].passed is False
   # L0 allows one gate round only
   assert asyncio.run(h.before_finish("done", margin_sec=60)) is None
-  s.files["/app/out/schedule.xlsx"] = make_xlsx({"S": [["1"]]})
+  assert h.gate.history[-1].passed is False
+  assert s.logs[-1] == "pele: gate still failing; out of gate rounds"
+  s.files[path] = make_xlsx({"S": [["Circuit", "Voltage drop"], ["A", "1.2"]]})
   assert asyncio.run(h.before_finish("done", margin_sec=60)) is None
-  assert "/app/out/schedule.xlsx" in h.log.first_ok
+  assert h.gate.history[-1].passed is True
+  assert h.gate.history[-1].text() == "- OK   /app/out/schedule.xlsx: xlsx, populated sheets: ['S']"
+  assert path in h.log.first_ok
 
 
-def test_no_round_when_time_is_short():
-  s = FakeSession(TASK, time_left=30)
+@pytest.mark.parametrize("time_left,checks_gate", [(59, False), (60, True), (61, True)])
+def test_gate_time_margin_boundary(time_left, checks_gate):
+  s = FakeSession(TASK, time_left=time_left)
   h = harness.Harness(s, harness.budget_level("L1"))
-  assert asyncio.run(h.before_finish("done", margin_sec=60)) is None
+  message = asyncio.run(h.before_finish("done", margin_sec=60))
+  if checks_gate:
+    [report] = h.gate.history
+    assert report.passed is False
+    assert report.text() == (
+        "- FAIL /app/out/schedule.xlsx: cannot reopen: /app/out/schedule.xlsx: No such file or directory")
+    assert message is not None
+  else:
+    assert message is None
+    assert h.gate.history == []
 
 
 def test_critic_once_and_failure_tolerated():

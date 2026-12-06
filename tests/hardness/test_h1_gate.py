@@ -119,19 +119,44 @@ def test_unicode_and_quote_folder(tmp_path):
 
 def test_folder_empty_files_only_fails(tmp_path):
   o = observe(tmp_path, D("dwg/", "folder"), {"dwg/a.dxf": b"", "dwg/b.dxf": b""})
-  assert not o.ok
+  assert o.ok is False
+  assert (o.detail, o.size) == ("folder missing or empty", 0)
 
 
 def test_folder_missing_fails(tmp_path):
-  assert not observe(tmp_path, D("dwg/", "folder")).ok
+  o = observe(tmp_path, D("dwg/", "folder"))
+  assert o.ok is False
+  assert (o.detail, o.size) == ("folder missing or empty", 0)
 
 
-def test_huge_text_file_passes_on_size(tmp_path):
-  path = tmp_path / "big.md"
-  with open(path, "wb") as fh:
-    fh.write(b"# report\n" * 1_200_000)  # ~10.8 MB > 10 MB read cap
-  o = observe(tmp_path, D("big.md"))
-  assert o.ok and "too large" in o.detail
+def test_gate_folder_member_count_cap(tmp_path):
+  folder = tmp_path / "drawings"
+  folder.mkdir()
+  for i in range(998):
+    (folder / f"{i}.dxf").write_bytes(b"0\nSECTION\n")
+  _, gate = gate_for(tmp_path, D("drawings/", "folder"))
+  for count, reported in [(999, 999), (1000, 1000), (1001, 1000)]:
+    (folder / f"{count - 1}.dxf").write_bytes(b"0\nSECTION\n")
+    report = asyncio.run(gate.check())
+    [o] = report.observations
+    assert report.passed is True
+    assert o.ok is True
+    assert (o.detail, o.size) == (f"folder with {reported} non-empty files", 0)
+
+
+@pytest.mark.parametrize("size,ok,detail", [
+    (9_999_999, False, "only headings, no body text"),
+    (10_000_000, False, "only headings, no body text"),
+    (10_000_001, True, "10000001 bytes (too large to inspect fully)"),
+])
+def test_gate_at_evaluator_read_cap(tmp_path, size, ok, detail):
+  heading = b"# report\n"
+  _, gate = gate_for(tmp_path, D("big.md"), files={"big.md": heading + b" " * (size - len(heading))})
+  report = asyncio.run(gate.check())
+  [o] = report.observations
+  assert report.passed is ok
+  assert o.ok is ok
+  assert (o.path, o.detail, o.size) == (str(tmp_path / "big.md"), detail, size)
 
 
 def test_must_contain_is_case_insensitive(tmp_path):
@@ -146,12 +171,32 @@ def test_action_requires_exact_evidence(tmp_path):
   assert asyncio.run(g.check()).observations[0].ok
 
 
-def test_action_evidence_ring_buffer_drops_old(tmp_path):
+@pytest.mark.parametrize("new_outputs,ok", [(49, True), (50, False), (51, False)])
+def test_action_evidence_ring_buffer_drops_old(tmp_path, new_outputs, ok):
   _, g = gate_for(tmp_path, D("", "action", action="a", evidence="ID-OLD"))
   g.note_tool_output("ID-OLD")
-  for i in range(60):
+  for i in range(new_outputs):
     g.note_tool_output(f"other {i}")
-  assert not asyncio.run(g.check()).observations[0].ok  # only the last 50 are kept
+  report = asyncio.run(g.check())
+  [o] = report.observations
+  assert report.passed is ok
+  assert o.ok is ok
+  if ok:
+    assert o.detail == "action 'a' confirmed by a tool result"
+  else:
+    assert o.detail == "action 'a': evidence not found in any successful tool result"
+
+
+@pytest.mark.parametrize("evidence_distance,ok", [(19_999, True), (20_000, True), (20_001, False)])
+def test_action_evidence_must_fit_in_tool_output_tail(tmp_path, evidence_distance, ok):
+  _, g = gate_for(tmp_path, D("", "action", action="a", evidence="ID-OLD"))
+  g.note_tool_output("created ID-OLD" + " " * (evidence_distance - len("ID-OLD")))
+  [o] = asyncio.run(g.check()).observations
+  assert o.ok is ok
+  if ok:
+    assert o.detail == "action 'a' confirmed by a tool result"
+  else:
+    assert o.detail == "action 'a': evidence not found in any successful tool result"
 
 
 def test_gate_report_keeps_history_and_text(tmp_path):
@@ -233,6 +278,15 @@ def test_trivial_action_evidence_rejected(tmp_path):
   _, g = gate_for(tmp_path, D("", "action", action="create ticket", evidence="1"))
   g.note_tool_output('{"error": "permission denied", "code": 401}')
   assert not asyncio.run(g.check()).observations[0].ok
+
+
+def test_action_with_no_recorded_evidence(tmp_path):
+  _, g = gate_for(tmp_path, D("", "action", action="create ticket"))
+  report = asyncio.run(g.check())
+  [o] = report.observations
+  assert report.passed is False
+  assert o.ok is False
+  assert (o.path, o.detail, o.size) == ("", "action 'create ticket' has no recorded evidence", 0)
 
 
 def test_extract_ignores_negated_path():
@@ -324,19 +378,30 @@ def test_cancel_is_not_swallowed_by_the_gate(tmp_path):  # F-24 guard
 
 
 # ------------------------------------------------ guard tests for the Dec 5 gate fixes
-@pytest.mark.parametrize("name,data", [
-    ("r.md", b"N/A"), ("r.md", b"# Report\n"), ("r.md", b"# Report\n## Results\n\n## Notes\n"),
-    ("r.md", b"# Report\nTODO\nTBD\n"), ("r.md", b"---\n"), ("r.txt", b"..."), ("r.txt", b"???"),
-    ("r.md", b"Intro.\n\nLorem ipsum dolor sit amet, consectetur.\n\nOutro."),
-    ("r.md", b"Dear {{ client_name }}, the schedule is attached."),
-    ("r.md", b"The voltage drop is [INSERT VALUE] percent."),
-    ("r.md", b"<placeholder> and more words here"),
-    ("a.json", b'{"a": null, "b": [], "c": ""}'), ("a.json", b'{"a": {"b": {}}}'),
-    ("a.json", b'["TBD", null]'), ("a.csv", b"a,b\n,\n-,N/A\n"), ("a.csv", b"a,b\nTODO,TODO\n"),
+@pytest.mark.parametrize("name,data,detail", [
+    ("r.md", b"N/A", "content is only placeholder text or empty"),
+    ("r.md", b"# Report\n", "only headings, no body text"),
+    ("r.md", b"# Report\n## Results\n\n## Notes\n", "only headings, no body text"),
+    ("r.md", b"# Report\nTODO\nTBD\n", "the body is only placeholder lines"),
+    ("r.md", b"---\n", "content is only placeholder text or empty"),
+    ("r.txt", b"...", "content is only placeholder text or empty"),
+    ("r.txt", b"???", "content is only placeholder text or empty"),
+    ("r.md", b"Intro.\n\nLorem ipsum dolor sit amet, consectetur.\n\nOutro.", "contains lorem ipsum filler"),
+    ("r.md", b"Dear {{ client_name }}, the schedule is attached.",
+     "contains an unfilled template marker '{{ client_name }}'"),
+    ("r.md", b"The voltage drop is [INSERT VALUE] percent.",
+     "contains an unfilled template marker '[INSERT VALUE]'"),
+    ("r.md", b"<placeholder> and more words here", "contains an unfilled template marker '<placeholder>'"),
+    ("a.json", b'{"a": null, "b": [], "c": ""}', "JSON holds only null, empty or placeholder values"),
+    ("a.json", b'{"a": {"b": {}}}', "JSON holds only null, empty or placeholder values"),
+    ("a.json", b'["TBD", null]', "JSON holds only null, empty or placeholder values"),
+    ("a.csv", b"a,b\n,\n-,N/A\n", "every CSV data cell is a placeholder"),
+    ("a.csv", b"a,b\nTODO,TODO\n", "every CSV data cell is a placeholder"),
 ])
-def test_more_stub_shapes_fail(tmp_path, name, data):  # F-03
+def test_more_stub_shapes_fail(tmp_path, name, data, detail):  # F-03
   o = observe(tmp_path, D(name), {name: data})
-  assert o.ok is False and o.detail, (name, o)
+  assert o.ok is False
+  assert (o.detail, o.size) == (detail, len(data))
 
 
 @pytest.mark.parametrize("name,data", [
@@ -348,7 +413,8 @@ def test_more_stub_shapes_fail(tmp_path, name, data):  # F-03
 ])
 def test_real_small_outputs_still_pass(tmp_path, name, data):  # F-03 guard against false fails
   o = observe(tmp_path, D(name), {name: data})
-  assert o.ok is True, (name, o.detail)
+  assert o.ok is True
+  assert (o.detail, o.size) == (f"{name.split('.')[-1]}, {len(data)} bytes", len(data))
 
 
 def test_placeholder_docx_and_xlsx_fail(tmp_path):  # F-03
@@ -356,9 +422,14 @@ def test_placeholder_docx_and_xlsx_fail(tmp_path):  # F-03
   buf = io.BytesIO()
   with zipfile.ZipFile(buf, "w") as z:
     z.writestr("word/document.xml", "<w:document><w:p><w:t>Lorem ipsum dolor</w:t></w:p></w:document>")
-  assert not observe(tmp_path, D("a.docx"), {"a.docx": buf.getvalue()}).ok
+  doc = buf.getvalue()
+  o = observe(tmp_path, D("a.docx"), {"a.docx": doc})
+  assert o.ok is False
+  assert (o.detail, o.size) == ("content is only placeholder text or empty", len(doc))
   sheet = make_xlsx({"S": [["circuit", "vd_pct"], ["TBD", "TBD"], [None, "-"]]})
-  assert not observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": sheet}).ok
+  o = observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": sheet})
+  assert o.ok is False
+  assert (o.detail, o.size) == ("sheet 'S': every data cell is a placeholder", len(sheet))
 
 
 def test_xlsx_header_only_variants_and_good_sheets(tmp_path):  # F-08
@@ -367,31 +438,24 @@ def test_xlsx_header_only_variants_and_good_sheets(tmp_path):  # F-08
           make_xlsx({"S": [["circuit", "vd"], ["B-01", "ok"]]}, shared=True),
           make_xlsx({"S": [["total", "4.63"]]})]
   for i, data in enumerate(good):
-    assert observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": data}).ok, i
+    o = observe(tmp_path, D("a.xlsx", sheet="S"), {"a.xlsx": data})
+    assert o.ok is True, i
+    assert (o.detail, o.size) == ("xlsx, populated sheets: ['S']", len(data))
   bad = make_xlsx({"S": [["circuit", "vd_pct"]]}, shared=True)  # shared strings are read too
-  assert not observe(tmp_path, D("a.xlsx"), {"a.xlsx": bad}).ok
+  o = observe(tmp_path, D("a.xlsx"), {"a.xlsx": bad})
+  assert o.ok is False
+  assert (o.detail, o.size) == ("sheet 'S': only a header row, no data row", len(bad))
   two = make_xlsx({"Empty": [["h1", "h2"]], "Data": [["h1", "h2"], ["1", "2"]]})
-  assert observe(tmp_path, D("a.xlsx"), {"a.xlsx": two}).ok  # any real sheet will do when none is declared
+  o = observe(tmp_path, D("a.xlsx"), {"a.xlsx": two})
+  assert o.ok is True
+  assert (o.detail, o.size) == ("xlsx, populated sheets: ['Empty', 'Data']", len(two))
 
 
-@pytest.mark.parametrize("ext,head", [("xlsx", b"\x00" * 64), ("pdf", b"GARBAGE"), ("png", b"hello"),
-                                     ("docx", b"%PDF-")])
-def test_truncated_files_still_get_a_magic_check(ext, head):  # F-02
-  d = D(f"/a.{ext}")
-  o = harness.inspect_bytes(d, head + b"\x01" * 100, size=11_000_000, truncated=True)
-  assert o.ok is False and "header" in o.detail
-  good = {"xlsx": b"PK\x03\x04", "pdf": b"%PDF-1.7", "png": b"\x89PNG\r\n\x1a\n", "docx": b"PK\x03\x04"}[ext]
-  assert harness.inspect_bytes(d, good + b"x" * 50, size=11_000_000, truncated=True).ok is True
-
-
-def test_truncated_text_with_nul_fails():  # F-02, F-04
-  assert not harness.inspect_bytes(D("/a.md"), b"abc\x00" * 10, size=11_000_000, truncated=True).ok
-  assert harness.inspect_bytes(D("/a.md"), b"abc " * 10, size=11_000_000, truncated=True).ok
-
-
-def test_nul_inside_real_text_fails(tmp_path):  # F-04
-  assert not observe(tmp_path, D("r.md"), {"r.md": b"# Title\nbody\x00more"}).ok
-  assert not observe(tmp_path, D("a.csv"), {"a.csv": b"a,b\n1,2\x00\n"}).ok
+@pytest.mark.parametrize("name,data", [("r.md", b"# Title\nbody\x00more"), ("a.csv", b"a,b\n1,2\x00\n")])
+def test_nul_inside_real_text_fails(tmp_path, name, data):  # F-04
+  o = observe(tmp_path, D(name), {name: data})
+  assert o.ok is False
+  assert (o.detail, o.size) == ("contains NUL bytes (not text)", len(data))
 
 
 @pytest.mark.parametrize("data,ok", [
@@ -402,7 +466,10 @@ def test_nul_inside_real_text_fails(tmp_path):  # F-04
     (b"%PDF-1.4\n%%EOF\n" + b"x" * 5000 + b"1 0 obj", False),  # EOF not in the last 1 KB
 ])
 def test_pdf_trailer_and_objects(tmp_path, data, ok):  # F-05
-  assert observe(tmp_path, D("a.pdf"), {"a.pdf": data}).ok is ok
+  o = observe(tmp_path, D("a.pdf"), {"a.pdf": data})
+  assert o.ok is ok
+  detail = "pdf" if ok else "pdf is cut short (no %%EOF trailer or no objects)"
+  assert (o.detail, o.size) == (detail, len(data))
 
 
 def test_symlink_message_and_regular_file_pass(tmp_path):  # F-01
@@ -493,13 +560,26 @@ def _evidence_gate(tmp_path, evidence):
     ("TICKET-1234", "HTTP 500 TICKET-1234", False),
     ("1", '{"id": 1}', False),  # too short
     ("ab", "ab", False),
+    (" abc ", '{"id": "abc"}', True),
+    ("abcd", '{"id": "abcd"}', True),
     ("   ", "anything", False),
     ("TICKET-1234", '{"error": null, "id": "TICKET-1234"}', True),  # a null error is not an error
 ])
 def test_action_evidence_rules(tmp_path, evidence, output, ok):  # F-09
   g = _evidence_gate(tmp_path, evidence)
   g.note_tool_output(output)
-  assert asyncio.run(g.check()).observations[0].ok is ok
+  report = asyncio.run(g.check())
+  [o] = report.observations
+  assert report.passed is ok
+  assert o.ok is ok
+  assert (o.path, o.size) == ("", 0)
+  if ok:
+    assert o.detail == "action 'create ticket' confirmed by a tool result"
+  elif len(evidence.strip()) < 3:
+    assert o.detail == ("action 'create ticket': evidence is too short to prove anything"
+                        " (quote at least 3 characters of a tool result)")
+  else:
+    assert o.detail == "action 'create ticket': evidence not found in any successful tool result"
 
 
 def test_action_evidence_any_one_good_output_is_enough(tmp_path):  # F-09

@@ -13,7 +13,8 @@ Result on Dec 3 (observed): 25 passed.
 |---|---|
 | `conftest.py` | `FakeSession`: an in-memory file map with `read_result`, `read_file`, `write_file`, `exec` (answers `find ... -size +0` for folder checks), `log`, `usage` and `time_left`. `make_xlsx()` builds a minimal xlsx with inline-string cells. |
 | `test_phases.py` | Phase boundaries for 21600 s; the 300 s P0 cap; a short task (600 s) skipping P1; the untimed case; `advance` reporting once; budget-level parsing. |
-| `test_gate.py` | Output-vs-input path extraction; xlsx sheet populated, missing or empty; broken json, csv, pdf, py, md and ifc files; docx `must_contain`; gate checks of files, folders and actions with evidence; history kept; constraint verdicts, blocking and errors; `ArtifactLog` timings. |
+| `test_gate.py` | Output-vs-input path extraction, exact format and sheet diagnostics, required text, gate reports for files, folders and actions, stale-file slack and bounded reopen errors, constraint verdicts, and `ArtifactLog` timings. |
+| `test_inspect_bytes.py` | Exact verdicts, reasons, paths and sizes for format checks, truncated headers, text scan and trailer windows, row counts, placeholders, and parse error limits. |
 | `test_checkers.py` | Voltage drop 1ph and 3ph against hand formulas; pump affinity; simply supported beam with a UDL; present worth; sum; unit conversion; error paths. |
 | `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
 | `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. |
@@ -101,3 +102,5 @@ Sources are the organizers' repo (google-research/ple @ 5cf736f, local copy `/wo
 - `tests/test_integrity.py` (Dec 4, B39 / Gemma 4 L8): declare, write_file and edit_file refuse grader and hidden-test paths; ordinary deliverables such as `/app/out/load_test.csv` still pass. bash/exec coverage is backlog.
 
 The hardness suites cover clause-local negation, quoted filenames, dot-relative paths, exhausted versus untimed phase announcements, and exact budget-level diagnostics (F-10–12, F-20, F-25).
+
+`test_h1_gate.py` also checks the exact diagnostics at the evaluator's 10 MB read cap, the folder listing cap, and the action evidence length and retention boundaries. `test_hooks.py` checks that the completion gate's failure reason reaches the model and that the gate respects the time margin and retry budget.
