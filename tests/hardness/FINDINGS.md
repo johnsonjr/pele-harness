@@ -202,3 +202,13 @@ CI: https://github.com/johnsonjr/pele-harness/actions/runs/47567220502 (batch 3,
 | g5 canary switches + `tools/canary_compare.py` | `c20d98d` | Landed as drafted (switches default on, tool offline). |
 
 After round 1: 957 passed, 0 xfail; flake x3 identical; `harness.py` coverage 96%; mutation 3,205 killed + 14 timeouts of 3,997 (80.5%), up from 66.4%.
+
+### Codex round 2 (Dec 5 night; reviewed PRs, no new findings)
+| PR | Merge | Outcome |
+|---|---|---|
+| #3 `codex/r2-tool-args` | `cba47ab` | Merged as drafted. PELE tool arguments are validated with short, actionable errors; unknown fields are rejected (not silently ignored). |
+| #1 `codex/r2-shell-screen` | `070bc6a` | Merged as drafted. Probed 22 ordinary commands (0 false positives) and 10 protected writes (0 misses). |
+| #4 `codex/r2-long-session` | `3938b19` | Merged as drafted. Compaction keeps the latest user instruction and unresolved tool-call blocks; a forced compaction that hits the deadline ends the run. |
+| #2 `codex/r2-e2e-serve` | `358650a` | Merged; conflict with #3/#4 resolved. `temperature`/`top_p`/`top_k`/`budget_tokens` are removed in repair mode (logged) and raise in strict mode; the kit's `docs/models.md` says Claude Opus 5.5 returns 400 for them. |
+
+After round 2: 1,243 passed; flake x3 identical; coverage harness 98%, agent_core 67%, serve 100%; mutation 3,886 killed + 18 timeouts of 4,487 (87.0%).
