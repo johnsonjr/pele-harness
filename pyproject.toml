@@ -18,6 +18,7 @@ markers = [
 [tool.coverage.run]
 branch = true
 source = ["harness", "agent_core", "serve", "taskbridge"]
+patch = ["subprocess"]
 
 [tool.coverage.report]
 show_missing = false

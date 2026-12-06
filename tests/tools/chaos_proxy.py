@@ -45,6 +45,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     with self.server.script_lock:
       self.server.request_bodies.append(request)
+      request_number = len(self.server.request_bodies)
       step = self.server.steps.popleft() if self.server.steps else None
     try:
       if step is None:
@@ -52,7 +53,7 @@ class _Handler(BaseHTTPRequestHandler):
       elif isinstance(step, HTTPError):
         self._error(step)
       elif not self.server.stopping.wait(step.delay):
-        self._complete(request, step)
+        self._complete(request, step, request_number)
     except (BrokenPipeError, ConnectionResetError):
       # A client can close the socket while a delayed response is in flight.
       pass
@@ -76,12 +77,12 @@ class _Handler(BaseHTTPRequestHandler):
     self.end_headers()
     self.wfile.write(payload)
 
-  def _complete(self, request, step):
+  def _complete(self, request, step, request_number):
     message = {"role": "assistant", "content": step.text or None}
     finish = "stop"
     if step.tool is not None:
       message["tool_calls"] = [{
-          "id": "call_chaos",
+          "id": f"call_chaos_{request_number}",
           "type": "function",
           "function": {"name": step.tool, "arguments": step.arguments},
       }]

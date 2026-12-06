@@ -18,8 +18,9 @@ Result on Dec 3 (observed): 25 passed.
 | `test_checkers.py` | Voltage drop 1ph and 3ph against hand formulas; pump affinity; simply supported beam with a UDL; present worth; sum; unit conversion; error paths. |
 | `test_hooks.py` | Gate fails, sends the model back, then accepts; L0 round limit; no round when time is short; critic called once with fresh context (2 messages); critic exception tolerated; `parse_critic`; phase directive plus a gate note in P4; declare and record-action tools. |
 | `test_agent_loop.py` | A real `agent_core.Agent.run()` loop with a scripted `complete()`. A premature "done" triggers the gate; the model writes the file; the loop ends with the second answer. The `pele_*` tools are present and routed. All four gate/critic settings run through `solve` with a fake model and session. |
-| `tools/chaos_proxy.py`, `test_chaos_proxy.py` | B16 loopback Chat Completions server and `area5` tests of `harness.solve` with the real OpenAI SDK and session clock. Scripts consume one `Completion` or `HTTPError` per request. The suite checks retries and SSE cuts, deadline handling and fallback summaries, malformed and unknown tool calls, empty replies, context-length 400 repair, and non-streaming responses. |
-| `test_request_lint.py` | B09 Chat Completions pre-send validation and repairs via a mocked SDK. Covers tool pairing, role order, content, schema shape and uniqueness, strict JSON, the repaired and cache-marked byte cap, and one log per violation. Most cases pin `PELE_REQUEST_LINT=strict`; separate tests cover the default repair-and-warn mode and `off`. |
+| `tools/chaos_proxy.py`, `test_chaos_proxy.py` | B16 loopback Chat Completions server and `area5` tests of `harness.solve` with the real OpenAI SDK and session clock. Scripts consume one `Completion` or `HTTPError` per request, with distinct tool-call IDs across turns. The suite checks retries and SSE cuts, deadline handling and fallback summaries, malformed and unknown tool calls, empty replies, context-length 400 repair, and non-streaming responses. |
+| `test_serve_e2e.py` | Real `serve.py` subprocess, stdlib WebSocket evaluator and `ChaosProxy` on ephemeral ports. Covers file write, declaration and gate reopen, recovery after an exec error, empty final with the gate report and cancel during exec. Each case has an eight-second timeout. |
+| `test_request_lint.py` | B09 Chat Completions pre-send validation and repairs via a mocked SDK. Covers tool pairing, role order, content, schema shape and uniqueness, strict JSON, the repaired and cache-marked byte cap, the declared model, forbidden parameters and violation logs. Includes strict rejection, default repair including the warning path, and `off`. |
 | `test_canary_compare.py` | Local evaluator JSON and portable JSON/JSONL fixture runs. Covers pairing, normalized reward, bootstrap intervals, statuses, delivery notes, token and cost accounting, transcript counters, and malformed or mismatched runs. |
 
 ## Hardness suite (`tests/hardness/`, added Dec 3)
@@ -29,7 +30,7 @@ Result on Dec 3 (observed): 25 passed.
   - `_hard.py`: helpers. `FsSession` is a real temp-dir container stand-in; also `make_xlsx`, the scripted-model helpers, and a free port finder.
   - `test_h1_gate.py` to `test_h6_submission.py`: areas 1 to 6.
 - **Tools.** pytest, Hypothesis (profiles `dev`/`ci` via `HYPOTHESIS_PROFILE`), pytest-asyncio (`asyncio_mode=auto`), pytest-cov (branch), pytest-timeout (60 s) and mutmut. Config is in `pyproject.toml`; pins are in `requirements-dev.txt`.
-- **Entry point.** `scripts/test.sh` runs coverage. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
+- **Entry point.** `scripts/test.sh` runs coverage, including subprocesses through the coverage configuration in `pyproject.toml`. `--flake N` repeats the suite and diffs outcomes; `--mutation` runs mutmut.
 - **Result, Dec 3 (observed).**
   - Dec 4 evening: 460 tests: 420 passed, 40 strict xfail (the 22 open findings), 0 failed. New files: `tests/hardness/test_h7_atomic.py` (B11, 16 tests), `test_h8_client.py` (B12, 29 tests), and `tests/test_integrity.py` (B39, 40 tests).
   - Dec 5 afternoon: 587 tests: 581 passed, 6 xfail (F-10, F-11, F-12, F-20, F-25 still open).
@@ -51,7 +52,7 @@ Result on Dec 3 (observed): 25 passed.
 - The expected checker values are computed from the formula in the test, not from task data.
 
 ## Open TODOs
-- B09: linter now covers message/tool shape (g2); still open: assert no `temperature`/`top_p`/`top_k`/`budget_tokens` and model equals `MODEL_NAME`, plus a mock-evaluator end-to-end test that answers `exec` and `read_file`.
+- B09: verify the official `kit check --cancel-test` in a Docker-capable environment.
 - B16: scoped-model proxy for enforcing the declared model.
 
 ## Source docs

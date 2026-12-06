@@ -44,7 +44,9 @@ import types
 from typing import Any
 
 import openai
-from harness import RequestLintError, check_chat_request, lint_chat_messages, request_lint_mode
+from harness import (
+    RequestLintError, check_chat_request, lint_chat_messages, lint_chat_parameters, request_lint_mode,
+)
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
@@ -1413,16 +1415,17 @@ class Agent:
         try:
           clean, repairs = lint_chat_messages(messages)
           request = build(clean)
+          repairs.update(lint_chat_parameters(request, MODEL, strict=mode == "strict"))
           check_chat_request(request)
         except RequestLintError as exc:
           if mode == "strict":
             await self.session.log(f"pele: lint rejected: {exc}")
             raise
-          # Default: the linter is a heuristic. Only unambiguous repairs are applied; anything
-          # it cannot repair is logged and the request goes out unchanged for the provider to judge.
-          await self.session.log(f"pele: lint warning, sending unchanged: {exc}")
-          repairs = {}
+          # Keep the original history when it or the whole body fails validation.
           request = build(messages)
+          repairs = lint_chat_parameters(request, MODEL, strict=False)
+          action = "sending with parameter repairs" if repairs else "sending unchanged"
+          await self.session.log(f"pele: lint warning, {action}: {exc}")
       if repairs:
         detail = ", ".join(f"{issue}={count}" for issue, count in repairs.items())
         await self.session.log(f"pele: lint repaired: {detail}")
