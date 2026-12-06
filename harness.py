@@ -492,10 +492,60 @@ _SHELL_PATTERN_COMMANDS = frozenset({"sed", "grep", "rg"})
 _SHELL_OPERAND_COMMANDS = (
     _SHELL_READERS | _SHELL_WRITERS | _SHELL_COPIERS | _SHELL_PATTERN_COMMANDS | {"cd"}
 )
+_SHELL_VALUE_OPTIONS = {
+    "install": {"-g", "-m", "-o", "-S", "--group", "--mode", "--owner", "--suffix",
+                "--strip-program"},
+    "ln": {"-S", "--suffix"},
+    "truncate": {"-r", "-s", "--reference", "--size"},
+}
+
+
+def _python_string(node, bindings):
+  if isinstance(node, ast.Constant) and isinstance(node.value, str):
+    return node.value
+  if isinstance(node, ast.Name):
+    return bindings.get(node.id)
+  if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+    left = _python_string(node.left, bindings)
+    right = _python_string(node.right, bindings)
+    # Bound folding even when several assignments repeatedly double a string.
+    if left is not None and right is not None and len(left) + len(right) <= 4096:
+      return left + right
+  return None
+
+
+def _python_call_bindings(tree):
+  """Resolve names only in direct calls after straight-line string assignments."""
+  bindings = {}
+  calls = {}
+  for statement in tree.body:
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+      target = statement.targets[0]
+      if isinstance(target, ast.Name):
+        value = _python_string(statement.value, bindings)
+        if value is not None:
+          bindings[target.id] = value
+          continue
+    if bindings:
+      if isinstance(statement, (ast.Expr, ast.Assign)):
+        expression = statement.value
+      elif isinstance(statement, ast.With):
+        expression = statement.items[0].context_expr
+      else:
+        expression = None
+      if isinstance(expression, ast.Call) and not any(
+          isinstance(node, ast.NamedExpr) for node in ast.walk(expression)):
+        calls[expression] = bindings
+        # A direct open(path).write(...) evaluates open before its outer call.
+        if isinstance(expression.func, ast.Attribute) and isinstance(expression.func.value, ast.Call):
+          calls[expression.func.value] = bindings
+      # A different statement can rebind a name or run arbitrary code.
+      bindings = {}
+  return calls
 
 
 def _python_paths(code: str):
-  """Yield (path, writes) from a few literal Python file calls."""
+  """Yield (path, writes) from statically resolved Python file calls."""
   try:
     tree = ast.parse(code)
   except (SyntaxError, ValueError, RecursionError):
@@ -511,6 +561,7 @@ def _python_paths(code: str):
             or isinstance(node, ast.Attribute) and node.attr == name
             and isinstance(node.value, ast.Name) and node.value.id in module)
 
+  call_bindings = _python_call_bindings(tree)
   for node in ast.walk(tree):
     if not isinstance(node, ast.Call):
       continue
@@ -532,10 +583,42 @@ def _python_paths(code: str):
         continue
     else:
       continue
-    if isinstance(path, ast.Constant) and isinstance(path.value, str):
-      write_mode = (not isinstance(mode, ast.Constant) or not isinstance(mode.value, str)
-                    or any(flag in mode.value for flag in "wax+"))
-      yield path.value, writes or write_mode
+    bindings = call_bindings.get(node, {})
+    resolved = _python_string(path, bindings)
+    if resolved is not None:
+      mode = _python_string(mode, bindings)
+      # Keep the existing conservative policy for literal paths. A newly
+      # resolved path needs a known write mode before treating it as a write.
+      write_mode = isinstance(path, ast.Constant) if mode is None else any(c in mode for c in "wax+")
+      yield resolved, writes or write_mode
+
+
+def _find_delete_roots(args):
+  """Yield starting paths when a simple find expression reaches -delete."""
+  roots = []
+  remaining = iter(args)
+  for arg in remaining:
+    if not roots and arg in {"-H", "-L", "-P", "--"}:
+      continue
+    if arg.startswith("-") or arg in {"!", "("}:
+      break
+    roots.append(arg)
+  else:
+    return
+
+  # A predicate's argument can itself be "-delete". Stop at expressions whose
+  # arguments we cannot separate reliably, including -exec and -ok subcommands.
+  while arg != "-delete":
+    if arg in {"-name", "-iname", "-path", "-ipath", "-type", "-size", "-mtime", "-mmin",
+               "-mindepth", "-maxdepth"}:
+      next(remaining, None)
+    elif arg not in {"!", "(", ")", "-not", "-a", "-and", "-o", "-or", "-empty", "-depth",
+                     "-print", "-print0", "-xdev"}:
+      return
+    arg = next(remaining, None)
+    if arg is None:
+      return
+  yield from (roots or ["."])
 
 
 def _shell_command_paths(words: list[str]):
@@ -550,18 +633,39 @@ def _shell_command_paths(words: list[str]):
   program = posixpath.basename(words[start])
   args = words[start + 1:]
   if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", program):
-    for index, arg in enumerate(args):
+    remaining = iter(args)
+    for arg in remaining:
       if arg.startswith("-c"):
-        code = arg[2:] or (args[index + 1] if index + 1 < len(args) else "")
+        code = arg[2:] or next(remaining, "")
         yield from _python_paths(code)
         break
       if arg == "-" or arg == "-m":
         break
-      if not arg.startswith("-"):
+      if arg == "--":
+        script = next(remaining, "-")
+        if script != "-":
+          yield script, False
+        break
+      if arg in {"-W", "-X", "--check-hash-based-pycs"}:
+        next(remaining, None)
+      elif not arg.startswith("-"):
         yield arg, False
         break
     return
 
+  if program == "find":
+    yield from ((path, True) for path in _find_delete_roots(args))
+    return
+  if program == "dd":
+    files = {}
+    for arg in args:
+      name, equals, path = arg.partition("=")
+      if equals and name in {"if", "of"}:
+        files[name] = path
+    for name, writing in (("of", True), ("if", False)):
+      if files.get(name):
+        yield files[name], writing
+    return
   if program not in _SHELL_OPERAND_COMMANDS:
     return
   operands = []
@@ -569,6 +673,7 @@ def _shell_command_paths(words: list[str]):
   target_dir = None
   options = True
   remaining = iter(args)
+  value_options = _SHELL_VALUE_OPTIONS.get(program, ())
   target_is_dir = False
   make_dirs = False
   for arg in remaining:
@@ -576,18 +681,26 @@ def _shell_command_paths(words: list[str]):
       options = False
     elif options and arg.startswith("-") and arg != "-":
       flag, equals, value = arg.partition("=")
+      long_option = arg.startswith("--")
+      value_option = flag if long_option else arg[:2]
       if program in _SHELL_COPIERS and flag in {"-t", "--target-directory"}:
         target_dir = value if equals else next(remaining, None)
         target_is_dir = True
       elif program == "install" and flag in {"-d", "--directory"}:
         make_dirs = True
+      elif value_option in value_options:
+        attached = value if long_option else arg[2:]
+        if not attached and not (long_option and equals):
+          attached = next(remaining, None)
+        if attached is not None and value_option in {"-r", "--reference"}:
+          yield attached, False
       elif program in _SHELL_PATTERN_COMMANDS:
         if flag in {"-e", "--expression", "--regexp", "-f", "--file"}:
           patterns = True
           value = value if equals else next(remaining, None)
           if value is not None and flag in {"-f", "--file"}:
             yield value, False
-        elif flag.startswith(("-e", "-f")) and not flag.startswith("--"):
+        elif flag.startswith(("-e", "-f")):
           patterns = True
           if flag.startswith("-f"):
             yield arg[2:], False
@@ -605,7 +718,10 @@ def _shell_command_paths(words: list[str]):
       yield from ((path, True) for path in operands)
       return
     if target_dir is None and operands:
-      target_dir = operands.pop()
+      if program == "ln" and len(operands) == 1:
+        target_dir = posixpath.basename(operands[0].rstrip("/"))
+      else:
+        target_dir = operands.pop()
     if target_dir is not None:
       yield target_dir, True
       if target_is_dir or len(operands) > 1 or posixpath.basename(target_dir) in {"", ".", ".."}:
