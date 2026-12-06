@@ -16,7 +16,7 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
   - Reads `MODEL_NAME` and `MODEL_BASE_URL`, and `MODEL_API_KEY` (or `"none"`).
   - Optional knobs: `MAX_OUTPUT_TOKENS` (default 32000), `COMPACT_AT_TOKENS` (150000) and `REASONING_EFFORT`. `REASONING_EFFORT` defaults to `max` for claude, glm, gpt-6 and deepseek-v4, and to `high` otherwise.
 - **Client.** `openai.AsyncOpenAI(max_retries=0, timeout=900)`. It uses Chat Completions, or the Responses API for gpt-6 or when the endpoint asks for it.
-- **Request lint.** All Chat Completions attempts go through `harness.lint_chat_messages()` before cache marking and `harness.check_chat_request()` afterward. This covers retries, compaction, the fresh critic and final summaries. Repairs apply to the request copy. The session gets one `pele: lint` line per repaired or rejected request. `RequestLintError` propagates before an SDK call. The Responses API uses its own request format.
+- **Request lint.** With lint enabled, Chat Completions attempts go through `harness.lint_chat_messages()` before cache marking and `harness.lint_chat_parameters()` and `harness.check_chat_request()` afterward. This covers retries, compaction, the fresh critic and final summaries. Parameter lint compares the wire model with `MODEL` (loaded from `MODEL_NAME` at startup) and checks for `temperature`, `top_p`, `top_k` and `budget_tokens`. Repair mode restores the declared model and removes those fields on the request copy, including when a separate validation warning preserves the original history. The session logs the repairs together. Strict mode logs and raises `RequestLintError` before the SDK call for a mismatch or forbidden field. The Responses API uses its own request format.
 - **Tools.** `bash`, `read_file`, `write_file` and `edit_file`. MCP tools are added directly when they fit in 40,000 chars of JSON and the total stays at most 128 tools. Otherwise the model gets `mcp_find` and `mcp_call`.
 - **Tool argument decoding (R2-3).** The reply collector accepts object arguments as well as JSON text. The loop uses `harness.parse_tool_arguments` to decode them and stores strict JSON in the assistant history. Malformed calls get `{}` in history and a retry instruction as their tool result, including when JSON parsing exceeds the recursion limit.
 - **`Agent.complete(tool_choice="auto", reserve=None, head=None) -> Reply`.**
@@ -36,13 +36,14 @@ This is the organizers' Apache-2.0 `custom-openai` sample `serve.py` from google
 
 ## Invariants and edge cases
 - Call only `MODEL_NAME`, the declared model; another model gets 403 in evaluation.
-- Never add `temperature`, `top_p`, `top_k` or `budget_tokens` without checking each model's 400 behavior. The sample sends none of them.
+- Omit `temperature`, `top_p`, `top_k` and `budget_tokens` from Chat Completions requests. The sample sends none of them.
 - Keep `tool_choice="none"` only where the sample already uses it.
 - Any hook must return fast and must not raise. An exception in a hook propagates like a tool-loop crash, and taskbridge then sends `done` if `final_message` is set, otherwise `error`.
 
 ## How to test
 - `tests/test_agent_loop.py` replaces `agent.complete` with scripted replies and runs `Agent.run()` against `FakeSession`.
 - `tests/test_chaos_proxy.py` scripts long histories, context-length errors, stalled compaction and repeated rate limits over loopback, and inspects the actual Chat Completions requests.
+- `tests/test_serve_e2e.py` streams replies through the SDK and runs the real entry point against a scripted WebSocket evaluator and loopback `ChaosProxy`.
 - A live check needs a model proxy and Docker (`kit check`), which means a paid or GCP-billed call.
 
 ## Open TODOs

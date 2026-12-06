@@ -22,6 +22,7 @@ This is the entry point that `submission.yaml` runs: `/opt/harness/venv/bin/pyth
 - **No secrets.** Read no secrets or `.env` files. Configuration comes only from environment variables that the kit or `submission.yaml` `env:` sets.
 
 ## How to test
+- `tests/test_serve_e2e.py` starts `serve.py` in a subprocess and completes a task over a local WebSocket with an SSE model stub. It checks file delivery, recovery from an evaluator tool error, the gate report fallback and cancel with an unanswered exec.
 - **Offline.** `PORT=19250 MODEL_NAME=claude-opus-5-5 MODEL_BASE_URL=http://127.0.0.1:9/v1 MODEL_API_KEY=none .venv/bin/python serve.py`. Then run `/workspace/pele-venv/bin/python /workspace/pele-evidence/ci/mock_eval.py 19250`.
   - Observed Dec 3: with the model unreachable, it returned `done` (empty final message) after about 40 s on a 60 s budget.
 - **taskbridge protocol tests.** `PY=/workspace/pele-venv/bin/python bash /workspace/pele-evidence/ci/run_protocol_tests.sh /workspace/pele-entry` passed 4 of 4 (Dec 3).

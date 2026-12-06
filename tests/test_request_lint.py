@@ -305,10 +305,59 @@ async def test_default_mode_still_applies_and_logs_repairs(lenient):
   assert agent.session.logs == ["pele: lint repaired: missing tool results=1"]
 
 
+@pytest.mark.parametrize("model", ["other-model", None])
+async def test_strict_mode_rejects_a_model_other_than_model_name(sender, model):
+  agent, create = sender
+  agent.effort["model"] = model
+  message = "chat request model must match MODEL_NAME"
+  with pytest.raises(harness.RequestLintError, match=message):
+    await agent.complete()
+  create.assert_not_awaited()
+  assert agent.session.logs == [f"pele: lint rejected: {message}"]
+
+
+@pytest.mark.parametrize("field", ["temperature", "top_p", "top_k", "budget_tokens"])
+async def test_strict_mode_rejects_each_unsupported_parameter(sender, field):
+  agent, create = sender
+  agent.effort[field] = None  # even an explicit null field must be absent from the wire
+  message = f"chat request must omit {field}"
+  with pytest.raises(harness.RequestLintError, match=message):
+    await agent.complete()
+  create.assert_not_awaited()
+  assert agent.session.logs == [f"pele: lint rejected: {message}"]
+
+
+@pytest.mark.parametrize("invalid_history", [False, True], ids=["clean", "warn-and-send"])
+async def test_repair_mode_enforces_parameters_on_every_send(lenient, invalid_history):
+  agent, create = lenient
+  agent.effort.update(model="other-model", temperature=0, top_p=1, top_k=2, budget_tokens=4)
+  before = agent.effort.copy()
+  if invalid_history:
+    agent.messages = [call("a"), USER]
+
+  await agent.complete()
+
+  create.assert_awaited_once()
+  request = create.call_args.kwargs
+  assert request["model"] == "offline-model"
+  assert {"temperature", "top_p", "top_k", "budget_tokens"}.isdisjoint(request)
+  assert request["reasoning_effort"] == before["reasoning_effort"]
+  assert request["max_completion_tokens"] == agent.max_output
+  assert agent.effort == before
+  warnings = (["pele: lint warning, sending with parameter repairs: "
+               "messages[0] assistant role must follow a user message"] if invalid_history else [])
+  assert agent.session.logs == warnings + [
+      "pele: lint repaired: model set to MODEL_NAME=1, removed temperature=1, "
+      "removed top_p=1, removed top_k=1, removed budget_tokens=1"]
+
+
 async def test_off_mode_skips_the_linter(lenient, monkeypatch):
   agent, create = lenient
   monkeypatch.setenv("PELE_REQUEST_LINT", "off")
   agent.messages = [USER, call("a")]
+  agent.effort.update(model="other-model", temperature=0)
   await agent.complete()
-  assert create.call_args.kwargs["messages"] == [USER, call("a")]
+  request = create.call_args.kwargs
+  assert request["messages"] == [USER, call("a")]
+  assert request["model"] == "other-model" and request["temperature"] == 0
   assert agent.session.logs == []

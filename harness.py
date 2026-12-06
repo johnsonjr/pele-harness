@@ -61,6 +61,7 @@ from typing import Any, Callable
 
 DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+UNSUPPORTED_CHAT_PARAMETERS = ("temperature", "top_p", "top_k", "budget_tokens")
 
 
 class RequestLintError(ValueError):
@@ -181,6 +182,23 @@ def lint_chat_messages(
   if not has_user:
     raise RequestLintError("chat messages must include a user message")
   return clean, repairs
+
+
+def lint_chat_parameters(request: dict[str, Any], model_name: str, *, strict: bool) -> Counter[str]:
+  """Enforces the declared model and removes unsupported fields from the request copy."""
+  repairs = Counter()
+  if request.get("model") != model_name:
+    if strict:
+      raise RequestLintError("chat request model must match MODEL_NAME")
+    request["model"] = model_name
+    repairs["model set to MODEL_NAME"] += 1
+  for field in UNSUPPORTED_CHAT_PARAMETERS:
+    if field in request:
+      if strict:
+        raise RequestLintError(f"chat request must omit {field}")
+      del request[field]
+      repairs[f"removed {field}"] += 1
+  return repairs
 
 
 def check_chat_request(request: dict[str, Any]) -> None:
